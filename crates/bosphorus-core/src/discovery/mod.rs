@@ -606,7 +606,7 @@ fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(Strateg
             continue;
         }
         for (id, score) in &ts.scores {
-            if score.successes == 0 {
+            if score.successes == 0 || ts.tried.contains(id) {
                 continue;
             }
             let entry = evidence.entry(*id).or_insert_with(|| {
