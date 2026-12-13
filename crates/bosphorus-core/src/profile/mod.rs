@@ -79,6 +79,10 @@ pub enum SeedTier {
     /// The most common `active` strategy across every `Active` target in the
     /// session ("house strategy"). Domain-independent but a strong prior.
     HouseStrategy,
+    /// A strategy with partial positive evidence elsewhere in this network.
+    /// It is weaker than a promoted strategy: it never skips the initial Probe
+    /// and still needs the normal promotion threshold.
+    SessionEvidence,
     /// A strategy that other **networks of the same ISP** (manual `--isp`
     /// label) settled on. A cross-network prior, not same-network proof —
     /// weaker than everything above it, so it only reorders the grid sweep.
@@ -96,7 +100,7 @@ impl SeedTier {
     pub fn promote_threshold(self, default: u8) -> u8 {
         match self {
             SeedTier::DomainSibling | SeedTier::HouseStrategy => 1,
-            SeedTier::IspPool => default,
+            SeedTier::SessionEvidence | SeedTier::IspPool => default,
         }
     }
 
