@@ -548,21 +548,45 @@ fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(Strateg
         }
     }
 
-    // --- 2. session "house strategy": most common `active` id ---
-    let mut freq: HashMap<StrategyId, (u32, StrategyQuality)> = HashMap::new();
+    // --- 2. session "house strategy": aggregate evidence across active targets ---
+    // Do not use the first HashMap entry's quality as a tie-breaker: iteration
+    // order is randomized, and that made otherwise identical sessions choose
+    // different seeds. Aggregate every active target's evidence instead.
+    let mut house: HashMap<StrategyId, (u32, u32, u32, StrategyQuality)> = HashMap::new();
     for (k, ts) in map {
         if k == target || ts.phase != NetPhase::Active {
             continue;
         }
         let Some(id) = ts.active else { continue };
-        let e = freq.entry(id).or_insert_with(|| (0, quality_of(ts, id)));
-        e.0 += 1;
+        let score = ts.scores.get(&id);
+        let entry = house.entry(id).or_insert_with(|| {
+            (0, 0, 0, StrategyQuality::default())
+        });
+        entry.0 = entry.0.saturating_add(1); // number of targets using this strategy
+        if let Some(score) = score {
+            entry.1 = entry.1.saturating_add(score.successes);
+            entry.2 = entry.2.saturating_add(score.trials);
+            entry.3.merge(&score.quality);
+        }
     }
-    let mut house: Vec<(StrategyId, (u32, StrategyQuality))> = freq.into_iter().collect();
+    let mut house: Vec<(StrategyId, (u32, u32, u32, StrategyQuality))> =
+        house.into_iter().collect();
     house.sort_by(|a, b| {
-        b.1 .0
-            .cmp(&a.1 .0)
-            .then_with(|| better_seed(&a.1 .1, &b.1 .1))
+        let (a_targets, a_successes, a_trials, a_quality) = &a.1;
+        let (b_targets, b_successes, b_trials, b_quality) = &b.1;
+        let ratio_order = match (*a_trials, *b_trials) {
+            (0, 0) => std::cmp::Ordering::Equal,
+            (0, _) => std::cmp::Ordering::Greater,
+            (_, 0) => std::cmp::Ordering::Less,
+            (at, bt) => ((*b_successes as u64) * (at as u64))
+                .cmp(&((*a_successes as u64) * (bt as u64))),
+        };
+        b_targets
+            .cmp(a_targets)
+            .then(ratio_order)
+            .then_with(|| b_successes.cmp(a_successes))
+            .then_with(|| better_seed(a_quality, b_quality))
+            .then_with(|| a.0.cmp(&b.0))
     });
     for (id, _) in house.into_iter().take(3) {
         if seen.insert(id) {
@@ -1008,6 +1032,43 @@ mod tests {
         let a = disc.assign("c.example", None);
         assert_eq!(a.id, Some(id1));
         assert_eq!(a.seed_tier, Some(SeedTier::HouseStrategy));
+    }
+
+    #[test]
+    fn house_strategy_ranking_aggregates_quality_across_the_whole_network() {
+        use crate::profile::{ScoredStrategy, StrategyQuality, TargetState};
+        use crate::strategy::DefaultGenerator;
+
+        let generator = DefaultGenerator::new(&EvasionConfig::default());
+        let fast = generator.all()[0].clone();
+        let slow = generator.all()[1].clone();
+        let mut map = HashMap::new();
+
+        for (host, strategy, retx) in [
+            ("a.example", fast.clone(), 0),
+            ("b.example", fast.clone(), 0),
+            ("c.example", slow.clone(), 2),
+            ("d.example", slow.clone(), 2),
+        ] {
+            let now = Instant::now();
+            let mut target = TargetState::new(host.to_owned(), now);
+            target.phase = NetPhase::Active;
+            target.active = Some(strategy.id());
+            let mut score = ScoredStrategy::new(strategy.clone());
+            score.trials = 2;
+            score.successes = 2;
+            score.quality.record_success(Some(Duration::from_millis(100)), retx);
+            score.quality.record_success(Some(Duration::from_millis(120)), retx);
+            target.scores.insert(strategy.id(), score);
+            map.insert(host.to_owned(), target);
+        }
+
+        let seeds = build_seeds(&map, "unrelated.example");
+        assert_eq!(
+            seeds.first(),
+            Some(&(fast.id(), SeedTier::HouseStrategy)),
+            "the two clean successes from separate targets must aggregate into a fast prior"
+        );
     }
 
     #[test]
