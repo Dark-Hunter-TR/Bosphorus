@@ -45,7 +45,16 @@ fn guess_hops(observed_ttl: u8) -> Option<(u8, u8)> {
 /// effort: silently leaves `injector_hops` at `None` if the TTL doesn't match
 /// any common initial value.
 fn note_injector_hops(st: &mut FlowState, v: &PacketView<'_>) {
-    st.injector_hops = guess_hops(v.ttl()).map(|(_, hops)| hops);
+    let Some((_, hops)) = guess_hops(v.ttl()) else {
+        return;
+    };
+    // Hop 0/1 means a spoofed/local TTL (1 dies at the home router before
+    // reaching any ISP middlebox). Also ignore measurements >= hops_to_server
+    // so a fake packet can never reach the real server.
+    if hops < 2 || st.hops_to_server.map_or(false, |srv| hops >= srv) {
+        return;
+    }
+    st.injector_hops = Some(hops);
 }
 
 /// Update `st` from an outbound (client -> server) packet. Returns a verdict if
@@ -125,6 +134,10 @@ pub fn observe_inbound(
             } else {
                 set(st, FlowOutcome::TlsError)
             };
+        }
+        if f.fin && st.client_hello_seen && !st.server_hello_seen {
+            note_injector_hops(st, v);
+            return set(st, FlowOutcome::DpiReset);
         }
     }
 

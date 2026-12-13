@@ -5,6 +5,8 @@
 //! the sink's job (`recalc_checksums`, added in M4), mirroring GoodbyeDPI's
 //! `WinDivertHelperCalcChecksums` after mutation.
 
+use std::net::IpAddr;
+
 use crate::error::CoreError;
 use crate::packet::view::PacketView;
 
@@ -53,6 +55,56 @@ impl PacketBuilder {
     }
     pub fn set_tcp_ack(&mut self, ack: u32) -> Result<&mut Self, CoreError> {
         self.write_tcp_u32(8, ack)
+    }
+
+    pub fn set_src_ip(&mut self, ip: IpAddr) -> Result<&mut Self, CoreError> {
+        self.write_ip(true, ip)
+    }
+
+    pub fn set_dst_ip(&mut self, ip: IpAddr) -> Result<&mut Self, CoreError> {
+        self.write_ip(false, ip)
+    }
+
+    fn write_ip(&mut self, src: bool, ip: IpAddr) -> Result<&mut Self, CoreError> {
+        match (self.ipv6, ip) {
+            (false, IpAddr::V4(v4)) => {
+                let off = if src { 12 } else { 16 };
+                self.buf
+                    .get_mut(off..off + 4)
+                    .ok_or(CoreError::ShortPacket)?
+                    .copy_from_slice(&v4.octets());
+                Ok(self)
+            }
+            (true, IpAddr::V6(v6)) => {
+                let off = if src { 8 } else { 24 };
+                self.buf
+                    .get_mut(off..off + 16)
+                    .ok_or(CoreError::ShortPacket)?
+                    .copy_from_slice(&v6.octets());
+                Ok(self)
+            }
+            _ => Err(CoreError::Parse("IP version mismatch")),
+        }
+    }
+
+    pub fn set_udp_src_port(&mut self, port: u16) -> Result<&mut Self, CoreError> {
+        self.write_udp_u16(0, port)
+    }
+
+    pub fn set_udp_dst_port(&mut self, port: u16) -> Result<&mut Self, CoreError> {
+        self.write_udp_u16(2, port)
+    }
+
+    fn write_udp_u16(&mut self, field_off: usize, val: u16) -> Result<&mut Self, CoreError> {
+        if self.is_tcp {
+            return Err(CoreError::Parse("not a UDP packet"));
+        }
+        let at = self.l4_hdr_start + field_off;
+        self.buf
+            .get_mut(at..at + 2)
+            .ok_or(CoreError::ShortPacket)?
+            .copy_from_slice(&val.to_be_bytes());
+        Ok(self)
     }
 
     fn write_tcp_u32(&mut self, field_off: usize, val: u32) -> Result<&mut Self, CoreError> {

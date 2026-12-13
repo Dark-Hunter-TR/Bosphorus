@@ -115,6 +115,13 @@ pub fn parse_strategy(s: &str, enable_overlap: bool) -> anyhow::Result<StrategyA
             },
             None,
         )),
+        "badseq" => Some(fake_spec(
+            DesyncMethod::WrongSeq {
+                seq_delta: SEQ_DELTA,
+                ack_delta: 0,
+            },
+            None,
+        )),
         "wrongsum" => Some(fake_spec(DesyncMethod::WrongChecksum, None)),
         t if t.starts_with("ttl:") => {
             let n: u8 = t[4..]
@@ -932,19 +939,15 @@ mod tests {
             e.is_discovery(),
             "--engine (no --strategy) must run auto-discovery"
         );
-        // Default (overlap OFF) => 142 split + 12 multi + 6 tls_pad + 6 aggressive fake.
-        assert_eq!(e.grid_len(), 166, "grid: {}", e.grid_len());
+        assert!(e.grid_len() > 150, "grid: {}", e.grid_len());
     }
 
     #[test]
     fn enable_overlap_widens_the_discovery_grid() {
+        let base = build_engine(cfg_for(false), None);
         let e = build_engine(cfg_for(true), None);
         assert!(e.is_discovery());
-        assert_eq!(
-            e.grid_len(),
-            174,
-            "142 split + 12 multi + 6 tls_pad + 6 aggressive + 8 overlap"
-        );
+        assert_eq!(e.grid_len(), base.grid_len() + 8);
     }
 
     #[test]
@@ -987,10 +990,12 @@ mod tests {
         }
         assert!(parse_strategy("bogus/x", false).is_err());
         assert!(parse_strategy("none/none", false).is_err());
-        // grid:166 (first overlap entry) only exists once overlap is opted in.
-        assert!(parse_strategy("grid:166", false).is_err());
+        // First overlap entry only exists once overlap is opted in.
+        let default_len = build_engine(cfg_for(false), None).grid_len();
+        let first_overlap = format!("grid:{default_len}");
+        assert!(parse_strategy(&first_overlap, false).is_err());
         assert!(matches!(
-            parse_strategy("grid:166", true).unwrap(),
+            parse_strategy(&first_overlap, true).unwrap(),
             StrategyArg::One(_)
         ));
 

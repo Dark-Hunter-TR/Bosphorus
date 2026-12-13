@@ -109,7 +109,11 @@ pub fn build_fake(
             .ttl
             .ok_or(CoreError::Parse("fake: TtlLimited needs a ttl policy"))?;
         let policy = match (policy, discovered_ttl) {
-            (TtlPolicy::AutoHeuristic { .. }, Some(measured)) => TtlPolicy::Discovered(measured),
+            (TtlPolicy::AutoHeuristic { .. }, Some(measured))
+                if measured >= 2 && hops_to_server.map_or(true, |srv| measured < srv) =>
+            {
+                TtlPolicy::Discovered(measured)
+            }
             _ => policy,
         };
         let ttl = resolve_ttl(&policy, hops_to_server).ok_or(CoreError::Parse(
@@ -266,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn ttl_limited_without_hops_errors_not_panics() {
+    fn ttl_limited_without_hops_falls_back_to_safe_default() {
         let v = clienthello_pkt(1, 1, 64);
         let v = PacketView::parse(&v).unwrap();
         let p = TtlPolicy::AutoHeuristic {
@@ -274,7 +278,9 @@ mod tests {
             min: 3,
             max: 10,
         };
-        assert!(build_fake(&spec(DesyncMethod::TtlLimited, Some(p)), &v, None, None).is_err());
+        let (fake, _) = build_fake(&spec(DesyncMethod::TtlLimited, Some(p)), &v, None, None)
+            .expect("falls back instead of failing all TTL trials");
+        assert_eq!(PacketView::parse(&fake).unwrap().ttl(), 5);
     }
 
     #[test]

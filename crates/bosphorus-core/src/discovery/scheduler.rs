@@ -1,10 +1,15 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::config::DiscoveryTuning;
 use crate::conntrack::FlowOutcome;
 use crate::profile::{NetPhase, ScoredStrategy, SeedTier, TargetState, TrialKind, VerdictTiming};
 use crate::strategy::generator::is_overlap_family;
+use crate::strategy::model::TtlPolicy;
 use crate::strategy::{DefaultGenerator, Strategy, StrategyId};
+
+/// How long an `Exhausted` target stays dormant before re-probing (so a
+/// transient ISP/DNS failure never permanently blacklists a domain).
+const EXHAUSTED_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 
 use super::verdict;
 
@@ -126,6 +131,18 @@ impl Scheduler {
     ) -> Assignment {
         ts.expire_in_flight(now, self.tuning.in_flight_ttl);
         let revived = Self::revive_if_grid_grew(ts, gen);
+        if ts.phase == NetPhase::Exhausted
+            && now.saturating_duration_since(ts.updated_at) >= EXHAUSTED_COOLDOWN
+        {
+            ts.phase = NetPhase::Probe;
+            ts.tried.clear();
+            ts.scores.clear();
+            ts.in_flight.clear();
+            ts.grid_size_at_exhaustion = None;
+            ts.consecutive_failure = 0;
+            ts.injector_hops = None;
+            ts.updated_at = now;
+        }
 
         let mut a = match ts.phase {
             NetPhase::Probe => {
@@ -321,14 +338,6 @@ impl Scheduler {
             return DiscoveryEvent::Noted; // Inconclusive
         }
 
-        // Set once, like server_initial_ttl: the first clean DPI-reset
-        // fingerprint for this target is kept for the rest of the session.
-        if ts.injector_hops.is_none() {
-            if let Some(hops) = timing.injector_hops {
-                ts.injector_hops = Some(hops);
-            }
-        }
-
         if let Some(sid) = id {
             let strat = gen
                 .all()
@@ -336,12 +345,34 @@ impl Scheduler {
                 .find(|s| s.id() == sid)
                 .cloned()
                 .unwrap_or_else(Strategy::m4_fixed);
+            if fail
+                && strat
+                    .fake
+                    .as_ref()
+                    .and_then(|f| f.ttl)
+                    .is_some_and(|t| matches!(t, TtlPolicy::AutoHeuristic { .. }))
+            {
+                // A bad RST TTL guess must not poison future AutoHeuristic trials.
+                ts.injector_hops = None;
+            }
             ts.scores
                 .entry(sid)
                 .or_insert_with(|| ScoredStrategy::new(strat))
                 .note(ok, now, timing);
             // Its verdict is in — it no longer blocks a sibling connection.
             ts.clear_in_flight(sid);
+        }
+
+        // Set once if not yet known (and only if the current trial didn't just
+        // clear an unsuccessful AutoHeuristic measurement).
+        if ts.injector_hops.is_none() {
+            if let Some(hops) = timing.injector_hops {
+                if !fail {
+                    ts.injector_hops = Some(hops);
+                } else if id.is_none() {
+                    ts.injector_hops = Some(hops);
+                }
+            }
         }
 
         match ts.phase {

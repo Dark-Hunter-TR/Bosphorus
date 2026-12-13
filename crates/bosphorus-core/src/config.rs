@@ -1,4 +1,4 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -44,10 +44,14 @@ pub struct EvasionConfig {
     /// `[443]` by the filter builder.
     pub tls_ports: Vec<u16>,
 
-    /// Not supported: UDP/53 redirect is not implemented, so `filter::build`
-    /// rejects a `Some` value instead of capturing DNS without rewriting it.
-    /// Keep as `None`.
+    /// Legacy single-IP DNS upstream field; kept for backwards-compatible
+    /// config construction (`Some(ip)` redirects UDP/53 to `(ip, 1253)`).
     pub dns_upstream: Option<IpAddr>,
+
+    /// How outbound UDP/53 DNS queries are handled. Defaults to [`DnsPolicy::Auto`]
+    /// so ISP DNS hijacking (Türk Telekom, Vodafone, etc.) is bypassed via
+    /// non-53 public DNS servers with automatic failover.
+    pub dns: DnsPolicy,
 
     /// What to do about HTTP/3. See [`QuicPolicy`].
     pub quic: QuicPolicy,
@@ -87,6 +91,7 @@ impl Default for EvasionConfig {
             max_payload_filter: 1200,
             tls_ports: DEFAULT_TLS_PORTS.to_vec(),
             dns_upstream: None,
+            dns: DnsPolicy::default(),
             quic: QuicPolicy::default(),
             conntrack: ConntrackTuning::default(),
             discovery: DiscoveryTuning::default(),
@@ -122,6 +127,67 @@ impl EvasionConfig {
         self.desync_override.is_some()
             || self.fragment_override.is_some()
             || self.ttl_override.is_some()
+    }
+
+    /// Effective DNS redirect policy (`dns_upstream` overrides `dns` if set).
+    pub fn effective_dns_policy(&self) -> DnsPolicy {
+        if let Some(ip) = self.dns_upstream {
+            return DnsPolicy::Custom(SocketAddr::new(ip, 1253));
+        }
+        self.dns.clone()
+    }
+}
+
+/// How outbound UDP/53 DNS queries are treated.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DnsPolicy {
+    /// Do not intercept UDP/53.
+    Off,
+    /// Redirect public-domain UDP/53 queries to non-53 public DNS resolvers
+    /// with automatic failover if an upstream stops responding.
+    #[default]
+    Auto,
+    /// Redirect public-domain UDP/53 queries to a user-specified `ip:port`.
+    Custom(SocketAddr),
+}
+
+impl DnsPolicy {
+    pub fn is_enabled(&self) -> bool {
+        !matches!(self, DnsPolicy::Off)
+    }
+
+    pub fn as_arg(&self) -> String {
+        match self {
+            DnsPolicy::Off => "off".to_string(),
+            DnsPolicy::Auto => "auto".to_string(),
+            DnsPolicy::Custom(sa) => sa.to_string(),
+        }
+    }
+}
+
+impl std::str::FromStr for DnsPolicy {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let trimmed = s.trim();
+        if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("none") {
+            return Ok(DnsPolicy::Off);
+        }
+        if trimmed.eq_ignore_ascii_case("auto") {
+            return Ok(DnsPolicy::Auto);
+        }
+        if let Ok(sa) = trimmed.parse::<SocketAddr>() {
+            if sa.port() == 0 {
+                return Err(CoreError::Config("DNS upstream port cannot be 0".into()));
+            }
+            return Ok(DnsPolicy::Custom(sa));
+        }
+        if let Ok(ip) = trimmed.parse::<IpAddr>() {
+            return Ok(DnsPolicy::Custom(SocketAddr::new(ip, 1253)));
+        }
+        Err(CoreError::Config(format!(
+            "unknown --dns value {trimmed:?} (expected off, auto, <ip>:<port>, or <ip>)"
+        )))
     }
 }
 

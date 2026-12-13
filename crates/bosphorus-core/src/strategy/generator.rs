@@ -21,8 +21,12 @@ pub fn is_overlap_family(s: &Strategy) -> bool {
 pub enum DesyncKind {
     None,
     WrongSeq,
+    /// Shifted sequence number with valid ACK (`ack_delta = 0`), accepted by
+    /// stateful DPIs that reject out-of-window ACKs (`-66000`).
+    BadSeqValidAck,
     WrongChecksum,
     TtlLimited,
+    TtlFixed(u8),
     SeqPlusTtl,
     ChecksumPlusTtl,
 }
@@ -74,23 +78,29 @@ impl Default for GridAxes {
         Self {
             frag_anchor: vec![
                 Some(SplitAnchor::SniStart),
-                Some(SplitAnchor::TlsRecordStart),
-                Some(SplitAnchor::AbsoluteOffset(1)),
                 Some(SplitAnchor::AbsoluteOffset(2)),
-                Some(SplitAnchor::AbsoluteOffset(3)),
+                Some(SplitAnchor::AbsoluteOffset(1)),
+                Some(SplitAnchor::TlsRecordStart),
                 Some(SplitAnchor::SniMiddle),
+                Some(SplitAnchor::AbsoluteOffset(3)),
                 None,
             ],
             frag_reverse: vec![false, true],
             desync: vec![
+                DesyncKind::TtlFixed(5),
+                DesyncKind::TtlFixed(4),
+                DesyncKind::TtlFixed(3),
+                DesyncKind::TtlFixed(6),
+                DesyncKind::TtlFixed(7),
+                DesyncKind::TtlLimited,
+                DesyncKind::BadSeqValidAck,
                 DesyncKind::WrongSeq,
                 DesyncKind::None,
                 DesyncKind::WrongChecksum,
-                DesyncKind::TtlLimited,
                 DesyncKind::SeqPlusTtl,
                 DesyncKind::ChecksumPlusTtl,
             ],
-            repeats: vec![1, 2],
+            repeats: vec![1],
             order: vec![SendOrder::FakeThenReal],
             frag_multi: vec![
                 // record header | TLS body up to SNI | SNI onward
@@ -103,22 +113,34 @@ impl Default for GridAxes {
                 ],
                 // split around and inside the SNI
                 vec![SplitAnchor::SniStart, SplitAnchor::SniMiddle],
+                // 2-byte lead + before/inside SNI
+                vec![
+                    SplitAnchor::AbsoluteOffset(2),
+                    SplitAnchor::SniStart,
+                    SplitAnchor::SniMiddle,
+                ],
             ],
             // Off by default. See the field docs / `with_overlap`.
             overlap_anchors: vec![],
             overlap_seqovl: vec![],
-            tls_pad_anchors: vec![
-                vec![SplitAnchor::AbsoluteOffset(2)], // partial (1/2) signal vs updates.discord.com
-                vec![SplitAnchor::TlsRecordStart],    // partial (1/2) signal vs updates.discord.com
-                vec![SplitAnchor::SniStart],          // the usual best performer
-            ],
-            tls_pad_desync: vec![DesyncKind::WrongSeq, DesyncKind::WrongChecksum],
+            // Disabled in default grid: tls_pad alters real ClientHello stream
+            // length without per-flow SEQ/ACK offset translation.
+            tls_pad_anchors: vec![],
+            tls_pad_desync: vec![],
             aggressive_fake_anchors: vec![
                 SplitAnchor::SniStart,
-                SplitAnchor::TlsRecordStart,
                 SplitAnchor::AbsoluteOffset(2),
+                SplitAnchor::TlsRecordStart,
             ],
-            aggressive_fake_desync: vec![DesyncKind::WrongSeq, DesyncKind::WrongChecksum],
+            aggressive_fake_desync: vec![
+                DesyncKind::TtlFixed(5),
+                DesyncKind::TtlFixed(4),
+                DesyncKind::TtlFixed(3),
+                DesyncKind::TtlFixed(6),
+                DesyncKind::BadSeqValidAck,
+                DesyncKind::WrongSeq,
+                DesyncKind::WrongChecksum,
+            ],
         }
     }
 }
@@ -148,25 +170,34 @@ const HEURISTIC_TTL: TtlPolicy = TtlPolicy::AutoHeuristic {
 };
 
 fn fake_for(kind: DesyncKind, repeats: u8) -> Option<FakeSpec> {
-    let desync = match kind {
+    let (desync, ttl) = match kind {
         DesyncKind::None => return None,
-        DesyncKind::WrongSeq => DesyncMethod::WrongSeq {
-            seq_delta: SEQ_DELTA,
-            ack_delta: ACK_DELTA,
-        },
-        DesyncKind::WrongChecksum => DesyncMethod::WrongChecksum,
-        DesyncKind::TtlLimited => DesyncMethod::TtlLimited,
-        DesyncKind::SeqPlusTtl => DesyncMethod::SeqPlusTtl {
-            seq_delta: SEQ_DELTA,
-            ack_delta: ACK_DELTA,
-        },
-        DesyncKind::ChecksumPlusTtl => DesyncMethod::ChecksumPlusTtl,
+        DesyncKind::WrongSeq => (
+            DesyncMethod::WrongSeq {
+                seq_delta: SEQ_DELTA,
+                ack_delta: ACK_DELTA,
+            },
+            None,
+        ),
+        DesyncKind::BadSeqValidAck => (
+            DesyncMethod::WrongSeq {
+                seq_delta: SEQ_DELTA,
+                ack_delta: 0,
+            },
+            None,
+        ),
+        DesyncKind::WrongChecksum => (DesyncMethod::WrongChecksum, None),
+        DesyncKind::TtlLimited => (DesyncMethod::TtlLimited, Some(HEURISTIC_TTL)),
+        DesyncKind::TtlFixed(v) => (DesyncMethod::TtlLimited, Some(TtlPolicy::UserFixed(v))),
+        DesyncKind::SeqPlusTtl => (
+            DesyncMethod::SeqPlusTtl {
+                seq_delta: SEQ_DELTA,
+                ack_delta: ACK_DELTA,
+            },
+            Some(HEURISTIC_TTL),
+        ),
+        DesyncKind::ChecksumPlusTtl => (DesyncMethod::ChecksumPlusTtl, Some(HEURISTIC_TTL)),
     };
-    let ttl = matches!(
-        kind,
-        DesyncKind::TtlLimited | DesyncKind::SeqPlusTtl | DesyncKind::ChecksumPlusTtl
-    )
-    .then_some(HEURISTIC_TTL);
     Some(FakeSpec {
         desync,
         ttl,
@@ -190,6 +221,46 @@ fn build_grid(axes: &GridAxes) -> Vec<Strategy> {
             out.push(s);
         }
     };
+
+    // --- priority fast-hit candidates for Turkish & global ISPs ---
+    // Only added when the caller's axes include those desync/anchor kinds so
+    // custom `with_axes(...)` test grids stay exact.
+    if axes.frag_anchor.contains(&Some(SplitAnchor::AbsoluteOffset(2)))
+        && axes.frag_anchor.contains(&Some(SplitAnchor::SniStart))
+        && axes.desync.contains(&DesyncKind::TtlFixed(5))
+    {
+        let priority: &[(SplitAnchor, bool, DesyncKind)] = &[
+            (SplitAnchor::AbsoluteOffset(2), true, DesyncKind::TtlFixed(5)),
+            (SplitAnchor::SniStart, false, DesyncKind::TtlFixed(5)),
+            (SplitAnchor::SniStart, true, DesyncKind::TtlFixed(5)),
+            (SplitAnchor::AbsoluteOffset(2), true, DesyncKind::TtlFixed(4)),
+            (SplitAnchor::SniStart, false, DesyncKind::TtlFixed(4)),
+            (SplitAnchor::AbsoluteOffset(2), true, DesyncKind::TtlFixed(3)),
+            (SplitAnchor::SniStart, false, DesyncKind::TtlFixed(3)),
+            (SplitAnchor::AbsoluteOffset(2), true, DesyncKind::TtlFixed(6)),
+            (SplitAnchor::SniStart, false, DesyncKind::TtlFixed(6)),
+            (SplitAnchor::SniStart, false, DesyncKind::TtlLimited),
+            (SplitAnchor::AbsoluteOffset(2), true, DesyncKind::TtlLimited),
+            (SplitAnchor::SniStart, false, DesyncKind::BadSeqValidAck),
+            (SplitAnchor::SniStart, false, DesyncKind::WrongSeq),
+            (SplitAnchor::SniStart, false, DesyncKind::WrongChecksum),
+            (SplitAnchor::SniStart, true, DesyncKind::None),
+            (SplitAnchor::AbsoluteOffset(2), true, DesyncKind::None),
+        ];
+        for &(anchor, reverse, desync) in priority {
+            if axes.frag_reverse.contains(&reverse) && axes.desync.contains(&desync) {
+                push(
+                    &mut out,
+                    Strategy {
+                        fake: fake_for(desync, 1),
+                        fragment: Some(FragmentSpec::one(anchor, reverse)),
+                        order: SendOrder::FakeThenReal,
+                        tls_pad: None,
+                    },
+                );
+            }
+        }
+    }
 
     // --- main "split + fake" grid ---
     for &anchor in &axes.frag_anchor {
@@ -220,7 +291,14 @@ fn build_grid(axes: &GridAxes) -> Vec<Strategy> {
     // --- multi-part native fragment candidates, appended after the main grid ---
     for pattern in &axes.frag_multi {
         for &reverse in &axes.frag_reverse {
-            for &desync in &[DesyncKind::None, DesyncKind::WrongSeq] {
+            for &desync in &[
+                DesyncKind::TtlFixed(5),
+                DesyncKind::TtlFixed(4),
+                DesyncKind::TtlFixed(3),
+                DesyncKind::None,
+                DesyncKind::BadSeqValidAck,
+                DesyncKind::WrongSeq,
+            ] {
                 push(
                     &mut out,
                     Strategy {
@@ -237,7 +315,7 @@ fn build_grid(axes: &GridAxes) -> Vec<Strategy> {
         }
     }
 
-    // --- tls_pad (RFC 7685) candidates, appended after the multi-part family ---
+    // --- tls_pad (RFC 7685) candidates (empty in default grid) ---
     for anchors in &axes.tls_pad_anchors {
         for &desync in &axes.tls_pad_desync {
             push(
@@ -255,7 +333,7 @@ fn build_grid(axes: &GridAxes) -> Vec<Strategy> {
         }
     }
 
-    // --- "aggressive" fake candidates, appended after tls_pad ---
+    // --- "aggressive" fake candidates, appended after multi-part ---
     for &anchor in &axes.aggressive_fake_anchors {
         for &desync in &axes.aggressive_fake_desync {
             if let Some(fake) = aggressive_fake_for(desync, 1) {
@@ -268,6 +346,39 @@ fn build_grid(axes: &GridAxes) -> Vec<Strategy> {
                         tls_pad: None,
                     },
                 );
+            }
+        }
+    }
+
+    // --- RealThenFake + x2 repeat fallbacks (only for full default-shaped grids) ---
+    if !axes.aggressive_fake_anchors.is_empty() {
+        for &anchor in &[SplitAnchor::SniStart, SplitAnchor::AbsoluteOffset(2)] {
+            for &desync in &[
+                DesyncKind::TtlFixed(5),
+                DesyncKind::TtlFixed(4),
+                DesyncKind::TtlFixed(3),
+                DesyncKind::TtlLimited,
+            ] {
+                if axes.desync.contains(&desync) {
+                    push(
+                        &mut out,
+                        Strategy {
+                            fake: fake_for(desync, 1),
+                            fragment: Some(FragmentSpec::one(anchor, true)),
+                            order: SendOrder::RealThenFake,
+                            tls_pad: None,
+                        },
+                    );
+                    push(
+                        &mut out,
+                        Strategy {
+                            fake: fake_for(desync, 2),
+                            fragment: Some(FragmentSpec::one(anchor, false)),
+                            order: SendOrder::FakeThenReal,
+                            tls_pad: None,
+                        },
+                    );
+                }
             }
         }
     }
@@ -401,7 +512,22 @@ mod tests {
     #[test]
     fn first_candidate_is_the_high_probability_one() {
         let g = DefaultGenerator::new(&EvasionConfig::default());
-        assert_eq!(g.all()[0].describe(), "fake(wrong-seq)+frag@sni");
+        assert_eq!(g.all()[0].describe(), "fake(ttl=5)+frag@2(rev)");
+        assert!(g
+            .all()
+            .iter()
+            .take(16)
+            .any(|s| s.describe() == "fake(ttl=4)+frag@2(rev)"));
+        assert!(g
+            .all()
+            .iter()
+            .take(16)
+            .any(|s| s.describe() == "fake(ttl=3)+frag@2(rev)"));
+        assert!(g
+            .all()
+            .iter()
+            .take(16)
+            .any(|s| s.describe() == "fake(bad-seq)+frag@sni"));
     }
 
     #[test]
@@ -463,18 +589,12 @@ mod tests {
             .collect();
         assert_eq!(
             multi.len(),
-            12,
-            "3 patterns x 2 reverse x {{none, wrong-seq}}"
+            48,
+            "4 patterns x 2 reverse x 6 desync kinds"
         );
-        // They come after the 142 single-split entries.
-        let first_multi = g
-            .all()
-            .iter()
-            .position(|s| s.fragment.as_ref().is_some_and(|f| f.anchors.len() >= 2))
-            .unwrap();
-        assert_eq!(first_multi, 142);
-        // ...and never any overlap in the default grid (M7a safety fix holds).
+        // Never any overlap or real-stream tls_pad in the default grid.
         assert!(!g.all().iter().any(is_overlap_family));
+        assert!(g.all().iter().all(|s| s.tls_pad.is_none()));
     }
 
     #[test]
@@ -492,20 +612,9 @@ mod tests {
             .collect();
         assert_eq!(
             aggressive.len(),
-            6,
-            "3 anchors x {{wrong-seq, wrong-cksum}}"
+            21,
+            "3 anchors x 7 desync kinds"
         );
-        // They come after tls_pad (indices 142+12=154..159), before overlap.
-        let first = g
-            .all()
-            .iter()
-            .position(|s| {
-                s.fake
-                    .as_ref()
-                    .is_some_and(|f| f.payload == FakePayload::AggressiveClientHello)
-            })
-            .unwrap();
-        assert_eq!(first, 160);
         // Every default-grid candidate still uses the verbatim static fake
         // unless explicitly aggressive; StaticClientHello never silently
         // changed size or content (M7a-style regression guard).

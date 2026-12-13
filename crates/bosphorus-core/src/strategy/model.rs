@@ -327,11 +327,21 @@ impl Strategy {
                 DesyncMethod::OverlapDisorder { seqovl, .. } => {
                     s.push_str(&format!("overlap({seqovl})"));
                 }
+                DesyncMethod::WrongSeq { ack_delta: 0, .. } => s.push_str("fake(bad-seq)"),
                 DesyncMethod::WrongSeq { .. } => s.push_str("fake(wrong-seq)"),
                 DesyncMethod::WrongChecksum => s.push_str("fake(wrong-cksum)"),
-                DesyncMethod::TtlLimited => s.push_str("fake(ttl)"),
-                DesyncMethod::SeqPlusTtl { .. } => s.push_str("fake(seq+ttl)"),
-                DesyncMethod::ChecksumPlusTtl => s.push_str("fake(cksum+ttl)"),
+                DesyncMethod::TtlLimited => match f.ttl {
+                    Some(TtlPolicy::UserFixed(n)) => s.push_str(&format!("fake(ttl={n})")),
+                    _ => s.push_str("fake(ttl)"),
+                },
+                DesyncMethod::SeqPlusTtl { .. } => match f.ttl {
+                    Some(TtlPolicy::UserFixed(n)) => s.push_str(&format!("fake(seq+ttl={n})")),
+                    _ => s.push_str("fake(seq+ttl)"),
+                },
+                DesyncMethod::ChecksumPlusTtl => match f.ttl {
+                    Some(TtlPolicy::UserFixed(n)) => s.push_str(&format!("fake(cksum+ttl={n})")),
+                    _ => s.push_str("fake(cksum+ttl)"),
+                },
             }
             if !is_overlap {
                 if f.repeats > 1 {
