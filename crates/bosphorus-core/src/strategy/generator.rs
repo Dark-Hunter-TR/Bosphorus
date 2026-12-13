@@ -225,19 +225,37 @@ fn build_grid(axes: &GridAxes) -> Vec<Strategy> {
     // --- priority fast-hit candidates for Turkish & global ISPs ---
     // Only added when the caller's axes include those desync/anchor kinds so
     // custom `with_axes(...)` test grids stay exact.
-    if axes.frag_anchor.contains(&Some(SplitAnchor::AbsoluteOffset(2)))
+    if axes
+        .frag_anchor
+        .contains(&Some(SplitAnchor::AbsoluteOffset(2)))
         && axes.frag_anchor.contains(&Some(SplitAnchor::SniStart))
         && axes.desync.contains(&DesyncKind::TtlFixed(5))
     {
         let priority: &[(SplitAnchor, bool, DesyncKind)] = &[
-            (SplitAnchor::AbsoluteOffset(2), true, DesyncKind::TtlFixed(5)),
+            (
+                SplitAnchor::AbsoluteOffset(2),
+                true,
+                DesyncKind::TtlFixed(5),
+            ),
             (SplitAnchor::SniStart, false, DesyncKind::TtlFixed(5)),
             (SplitAnchor::SniStart, true, DesyncKind::TtlFixed(5)),
-            (SplitAnchor::AbsoluteOffset(2), true, DesyncKind::TtlFixed(4)),
+            (
+                SplitAnchor::AbsoluteOffset(2),
+                true,
+                DesyncKind::TtlFixed(4),
+            ),
             (SplitAnchor::SniStart, false, DesyncKind::TtlFixed(4)),
-            (SplitAnchor::AbsoluteOffset(2), true, DesyncKind::TtlFixed(3)),
+            (
+                SplitAnchor::AbsoluteOffset(2),
+                true,
+                DesyncKind::TtlFixed(3),
+            ),
             (SplitAnchor::SniStart, false, DesyncKind::TtlFixed(3)),
-            (SplitAnchor::AbsoluteOffset(2), true, DesyncKind::TtlFixed(6)),
+            (
+                SplitAnchor::AbsoluteOffset(2),
+                true,
+                DesyncKind::TtlFixed(6),
+            ),
             (SplitAnchor::SniStart, false, DesyncKind::TtlFixed(6)),
             (SplitAnchor::SniStart, false, DesyncKind::TtlLimited),
             (SplitAnchor::AbsoluteOffset(2), true, DesyncKind::TtlLimited),
@@ -587,11 +605,7 @@ mod tests {
             .iter()
             .filter(|s| s.fragment.as_ref().is_some_and(|f| f.anchors.len() >= 2))
             .collect();
-        assert_eq!(
-            multi.len(),
-            48,
-            "4 patterns x 2 reverse x 6 desync kinds"
-        );
+        assert_eq!(multi.len(), 48, "4 patterns x 2 reverse x 6 desync kinds");
         // Never any overlap or real-stream tls_pad in the default grid.
         assert!(!g.all().iter().any(is_overlap_family));
         assert!(g.all().iter().all(|s| s.tls_pad.is_none()));
@@ -610,11 +624,7 @@ mod tests {
                     .is_some_and(|f| f.payload == FakePayload::AggressiveClientHello)
             })
             .collect();
-        assert_eq!(
-            aggressive.len(),
-            21,
-            "3 anchors x 7 desync kinds"
-        );
+        assert_eq!(aggressive.len(), 21, "3 anchors x 7 desync kinds");
         // Every default-grid candidate still uses the verbatim static fake
         // unless explicitly aggressive; StaticClientHello never silently
         // changed size or content (M7a-style regression guard).
