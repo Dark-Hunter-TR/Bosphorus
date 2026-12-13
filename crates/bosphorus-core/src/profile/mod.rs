@@ -94,9 +94,9 @@ impl SeedTier {
     /// promoted. `default` is the normal `promote_after_success`.
     ///
     /// `DomainSibling` / `HouseStrategy` promote on the **first** success: the
-    /// strategy is already proven on the same network, and a wrong seed
-    /// self-corrects via `demote_after_failure`. `IspPool` is weaker (a
-    /// cross-network prior), so it keeps the default threshold.
+    /// strategy is already proven on the same network. `SessionEvidence` is
+    /// partial same-network evidence and `IspPool` is a cross-network prior;
+    /// both keep the default threshold.
     pub fn promote_threshold(self, default: u8) -> u8 {
         match self {
             SeedTier::DomainSibling | SeedTier::HouseStrategy => 1,
