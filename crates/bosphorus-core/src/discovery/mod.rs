@@ -1045,10 +1045,10 @@ mod tests {
         let mut map = HashMap::new();
 
         for (host, strategy, retx) in [
-            ("a.example", fast.clone(), 0),
-            ("b.example", fast.clone(), 0),
-            ("c.example", slow.clone(), 2),
-            ("d.example", slow.clone(), 2),
+            ("a.one.test", fast.clone(), 0),
+            ("b.two.test", fast.clone(), 0),
+            ("c.three.test", slow.clone(), 2),
+            ("d.four.test", slow.clone(), 2),
         ] {
             let now = Instant::now();
             let mut target = TargetState::new(host.to_owned(), now);
@@ -1063,7 +1063,7 @@ mod tests {
             map.insert(host.to_owned(), target);
         }
 
-        let seeds = build_seeds(&map, "unrelated.example");
+        let seeds = build_seeds(&map, "unrelated.other.test");
         assert_eq!(
             seeds.first(),
             Some(&(fast.id(), SeedTier::HouseStrategy)),
