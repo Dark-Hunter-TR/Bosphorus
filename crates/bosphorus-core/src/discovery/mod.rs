@@ -131,8 +131,6 @@ impl Discovery {
     /// trusted from disk), and inconsistent targets degrade to hints-only.
     pub fn load_persisted(&self, file: &ProfileFile) -> (usize, usize) {
         let now = Instant::now();
-        let live_sig = self.grid_signature();
-        let grid_changed = file.grid_signature != live_sig;
         let live: HashSet<StrategyId> = self.generator.all().iter().map(|s| s.id()).collect();
         let (mut restored, mut degraded) = (0usize, 0usize);
         let mut map = self.targets.lock();
@@ -151,20 +149,13 @@ impl Discovery {
                 if let Some((phase, tried, active, scores, cf, gse)) =
                     sanitize_restored_target(pt, &self.generator)
                 {
-                    if phase == NetPhase::Exhausted && grid_changed {
-                        // A rebuilt grid should re-probe previously exhausted
-                        // targets instead of keeping them locked out.
-                        ts.phase = NetPhase::Probe;
-                        degraded += 1;
-                    } else {
-                        ts.phase = phase;
-                        ts.tried = tried;
-                        ts.active = active;
-                        ts.consecutive_failure = cf;
-                        ts.grid_size_at_exhaustion = gse;
-                        ts.scores = scores;
-                        restored += 1;
-                    }
+                    ts.phase = phase;
+                    ts.tried = tried;
+                    ts.active = active;
+                    ts.consecutive_failure = cf;
+                    ts.grid_size_at_exhaustion = gse;
+                    ts.scores = scores;
+                    restored += 1;
                 } else {
                     degraded += 1;
                 }
