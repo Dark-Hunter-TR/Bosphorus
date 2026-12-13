@@ -511,13 +511,14 @@ fn better_seed(a: &StrategyQuality, b: &StrategyQuality) -> std::cmp::Ordering {
 /// network. `map` is the whole session target map (locked by the caller);
 /// `target` is excluded. Layered, most-confident first:
 ///
-/// 1. `DomainSibling` — the promoted strategy of every `Active` target sharing
-///    `target`'s registered domain, quality-ordered.
-/// 2. `HouseStrategy` — the up-to-3 most common `active` strategies across every
-///    `Active` target in the session.
+/// 1. `DomainSibling` — promoted strategies from the same registered domain.
+/// 2. `HouseStrategy` — the strongest promoted strategies across this network.
+/// 3. `SessionEvidence` — candidates with partial positive evidence on other
+///    blocked targets in this network. They never skip Probe and keep the normal
+///    promotion threshold, so one noisy success cannot become a global rule.
 ///
-/// Ids are deduped across layers (first tier wins). Empty when there is nothing
-/// `Active` to learn from.
+/// Ids are deduped across layers (first tier wins). No ISP label or cross-ISP
+/// lookup is required for any of these signals.
 fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(StrategyId, SeedTier)> {
     let reg = registered_domain(target);
     let mut out: Vec<(StrategyId, SeedTier)> = Vec::new();
@@ -591,6 +592,54 @@ fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(Strateg
     for (id, _) in house.into_iter().take(3) {
         if seen.insert(id) {
             out.push((id, SeedTier::HouseStrategy));
+        }
+    }
+
+    // --- 3. partial evidence from other blocked targets on this network ---
+    // A candidate may have succeeded once on a different blocked host but not
+    // yet reached its promotion threshold. Reuse that weak signal only after
+    // stronger promoted strategies; SessionEvidence deliberately cannot skip
+    // the target's naked Probe.
+    let mut evidence: HashMap<StrategyId, (u32, u32, u32, StrategyQuality)> = HashMap::new();
+    for (k, ts) in map {
+        if k == target || ts.phase != NetPhase::Discover {
+            continue;
+        }
+        for (id, score) in &ts.scores {
+            if score.successes == 0 {
+                continue;
+            }
+            let entry = evidence.entry(*id).or_insert_with(|| {
+                (0, 0, 0, StrategyQuality::default())
+            });
+            entry.0 = entry.0.saturating_add(1);
+            entry.1 = entry.1.saturating_add(score.successes);
+            entry.2 = entry.2.saturating_add(score.trials);
+            entry.3.merge(&score.quality);
+        }
+    }
+    let mut evidence: Vec<(StrategyId, (u32, u32, u32, StrategyQuality))> =
+        evidence.into_iter().collect();
+    evidence.sort_by(|a, b| {
+        let (a_targets, a_successes, a_trials, a_quality) = &a.1;
+        let (b_targets, b_successes, b_trials, b_quality) = &b.1;
+        let ratio_order = match (*a_trials, *b_trials) {
+            (0, 0) => std::cmp::Ordering::Equal,
+            (0, _) => std::cmp::Ordering::Greater,
+            (_, 0) => std::cmp::Ordering::Less,
+            (at, bt) => ((*b_successes as u64) * (at as u64))
+                .cmp(&((*a_successes as u64) * (bt as u64))),
+        };
+        b_targets
+            .cmp(a_targets)
+            .then(ratio_order)
+            .then_with(|| b_successes.cmp(a_successes))
+            .then_with(|| better_seed(a_quality, b_quality))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    for (id, _) in evidence.into_iter().take(3) {
+        if seen.insert(id) {
+            out.push((id, SeedTier::SessionEvidence));
         }
     }
 
@@ -1069,6 +1118,31 @@ mod tests {
             Some(&(fast.id(), SeedTier::HouseStrategy)),
             "the two clean successes from separate targets must aggregate into a fast prior"
         );
+    }
+
+    #[test]
+    fn partial_network_evidence_is_used_only_after_the_probe() {
+        let disc = Discovery::new(&EvasionConfig::default());
+
+        disc.assign("seed.one.test", None);
+        disc.record("seed.one.test", None, FlowOutcome::DpiReset);
+        let learned = disc.assign("seed.one.test", None);
+        let learned_id = learned.id.expect("discovery should offer a candidate");
+        disc.record("seed.one.test", Some(learned_id), FlowOutcome::Success);
+        assert_eq!(
+            disc.target_phase("seed.one.test"),
+            Some(NetPhase::Discover),
+            "one success is evidence, not enough to promote"
+        );
+
+        let probe = disc.assign("target.other.test", None);
+        assert_eq!(probe.id, None, "weak evidence must not skip Probe");
+        assert_eq!(probe.seed_tier, None);
+        disc.record("target.other.test", None, FlowOutcome::DpiReset);
+
+        let seeded = disc.assign("target.other.test", None);
+        assert_eq!(seeded.id, Some(learned_id));
+        assert_eq!(seeded.seed_tier, Some(SeedTier::SessionEvidence));
     }
 
     #[test]
