@@ -222,7 +222,7 @@ fn build_grid(axes: &GridAxes) -> Vec<Strategy> {
         }
     };
 
-    // --- priority fast-hit candidates for Turkish & global ISPs ---
+    // --- priority protocol-generic candidates seen across diverse networks ---
     // Only added when the caller's axes include those desync/anchor kinds so
     // custom `with_axes(...)` test grids stay exact.
     if axes
