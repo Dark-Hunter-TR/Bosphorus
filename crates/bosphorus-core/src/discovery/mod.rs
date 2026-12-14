@@ -18,9 +18,41 @@ use parking_lot::Mutex;
 
 use crate::config::EvasionConfig;
 use crate::conntrack::FlowOutcome;
-use crate::profile::persist::{PersistedScore, PersistedTarget, ProfileFile};
-use crate::profile::{IspPool, NetPhase, ScoredStrategy, StrategyQuality, TargetState};
-use crate::strategy::{DefaultGenerator, StrategyId};
+use crate::profile::persist::{PersistedRuleOut, PersistedScore, PersistedTarget, ProfileFile};
+use crate::profile::{IpFamily, IspPool, NetPhase, ScoredStrategy, StrategyQuality, TargetState};
+use crate::strategy::{DefaultGenerator, Strategy, StrategyId};
+
+/// Suffix appended to an IPv6 target's storage key. IPv4 keys stay bare so
+/// profiles written before per-family state load as the IPv4/legacy bucket.
+const V6_KEY_SUFFIX: &str = "|v6";
+
+/// Storage key for a `(host, family)` target.
+pub fn target_key(host: &str, family: IpFamily) -> String {
+    match family {
+        IpFamily::V4 => host.to_owned(),
+        IpFamily::V6 => format!("{host}{V6_KEY_SUFFIX}"),
+    }
+}
+
+/// Split a storage key back into `(host, family)`.
+fn key_family(key: &str) -> (&str, IpFamily) {
+    match key.strip_suffix(V6_KEY_SUFFIX) {
+        Some(host) => (host, IpFamily::V6),
+        None => (key, IpFamily::V4),
+    }
+}
+
+/// What a persisted target reduces to after untrusted-input validation.
+struct RestoredTarget {
+    phase: NetPhase,
+    tried: Vec<StrategyId>,
+    active: Option<StrategyId>,
+    scores: HashMap<StrategyId, ScoredStrategy>,
+    consecutive_failure: u8,
+    grid_size_at_exhaustion: Option<usize>,
+    ruled_out_at: HashMap<StrategyId, Instant>,
+    exhausted_attempts: u8,
+}
 
 pub struct Discovery {
     generator: DefaultGenerator,
@@ -81,6 +113,29 @@ impl Discovery {
         self.generator.len()
     }
 
+    /// Resolve a strategy id against the live grid (used to re-apply the same
+    /// strategy to a ClientHello retransmit).
+    pub fn strategy_by_id(&self, id: StrategyId) -> Option<Strategy> {
+        self.generator.get_by_id(id).cloned()
+    }
+
+    /// Put every currently `Active` target on probation. Called when the
+    /// network epoch changes without the NetKey changing (route/DNS change,
+    /// same router or same LAN fingerprint): the saved strategy must prove
+    /// itself again instead of being trusted forever. Returns how many targets
+    /// were affected.
+    pub fn probation_active(&self) -> usize {
+        let mut map = self.targets.lock();
+        let mut n = 0;
+        for ts in map.values_mut() {
+            if ts.phase == NetPhase::Active {
+                ts.probation = true;
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Number of tracked targets (for the `bosphorus::mem` digest).
     pub fn target_count(&self) -> usize {
         self.targets.lock().len()
@@ -132,7 +187,7 @@ impl Discovery {
     pub fn load_persisted(&self, file: &ProfileFile) -> (usize, usize) {
         let now = Instant::now();
         let live: HashSet<StrategyId> = self.generator.all().iter().map(|s| s.id()).collect();
-        let (mut restored, mut degraded) = (0usize, 0usize);
+        let (mut restored_count, mut degraded) = (0usize, 0usize);
         let mut map = self.targets.lock();
 
         for pt in &file.targets {
@@ -146,16 +201,16 @@ impl Discovery {
                 && pt.active.map_or(true, |id| live.contains(&id));
 
             if ids_ok {
-                if let Some((phase, tried, active, scores, cf, gse)) =
-                    sanitize_restored_target(pt, &self.generator)
-                {
-                    ts.phase = phase;
-                    ts.tried = tried;
-                    ts.active = active;
-                    ts.consecutive_failure = cf;
-                    ts.grid_size_at_exhaustion = gse;
-                    ts.scores = scores;
-                    restored += 1;
+                if let Some(restored) = sanitize_restored_target(pt, &self.generator) {
+                    ts.phase = restored.phase;
+                    ts.tried = restored.tried;
+                    ts.active = restored.active;
+                    ts.consecutive_failure = restored.consecutive_failure;
+                    ts.grid_size_at_exhaustion = restored.grid_size_at_exhaustion;
+                    ts.scores = restored.scores;
+                    ts.ruled_out_at = restored.ruled_out_at;
+                    ts.exhausted_attempts = restored.exhausted_attempts;
+                    restored_count += 1;
                 } else {
                     degraded += 1;
                 }
@@ -164,7 +219,7 @@ impl Discovery {
             }
             map.insert(pt.key.clone(), ts);
         }
-        (restored, degraded)
+        (restored_count, degraded)
     }
 
     /// Snapshot the current target map into a persistable [`ProfileFile`].
@@ -176,6 +231,8 @@ impl Discovery {
     /// file (and the reloaded target map) with hosts that need no bypass.
     pub fn export(&self, net_key: &str) -> ProfileFile {
         let sig = self.grid_signature();
+        let now = Instant::now();
+        let unix_now = unix_now();
         let targets = self
             .targets
             .lock()
@@ -200,6 +257,16 @@ impl Discovery {
                 server_initial_ttl: ts.server_initial_ttl,
                 injector_hops: ts.injector_hops,
                 grid_size_at_exhaustion: ts.grid_size_at_exhaustion,
+                ruled_out: ts
+                    .ruled_out_at
+                    .iter()
+                    .map(|(id, at)| PersistedRuleOut {
+                        id: *id,
+                        failed_at_unix: unix_now
+                            .saturating_sub(now.saturating_duration_since(*at).as_secs()),
+                    })
+                    .collect(),
+                exhausted_attempts: ts.exhausted_attempts,
             })
             .collect();
         ProfileFile::new(sig, net_key, targets)
@@ -218,6 +285,22 @@ impl Discovery {
     /// learn from the seed list is empty and behaviour is identical to a plain
     /// grid sweep.
     pub fn assign(&self, target: &str, server_initial_ttl: Option<u8>) -> Assignment {
+        self.assign_key(target, server_initial_ttl)
+    }
+
+    /// Family-aware assignment used by the engine. IPv4 keys are the bare host
+    /// (so pre-family profiles keep working); IPv6 keys carry a `|v6` suffix and
+    /// therefore accumulate completely separate evidence.
+    pub fn assign_family(
+        &self,
+        host: &str,
+        family: IpFamily,
+        server_initial_ttl: Option<u8>,
+    ) -> Assignment {
+        self.assign_key(&target_key(host, family), server_initial_ttl)
+    }
+
+    fn assign_key(&self, target: &str, server_initial_ttl: Option<u8>) -> Assignment {
         let now = Instant::now();
         let mut map = self.targets.lock();
 
@@ -252,6 +335,14 @@ impl Discovery {
                 target: "bosphorus::discovery",
                 server = %redacted_target(target), tried, phase = ?ts.phase,
                 "grid EXHAUSTED on assign — no strategy bypassed this target"
+            ),
+            Some(DiscoveryEvent::Retrying {
+                eligible,
+                backoff_s,
+            }) => tracing::info!(
+                target: "bosphorus::discovery",
+                server = %redacted_target(target), eligible, backoff_s, phase = ?ts.phase,
+                "re-testing only candidates whose evidence is old enough"
             ),
             Some(DiscoveryEvent::Revived { new_total, untried }) => tracing::info!(
                 target: "bosphorus::discovery",
@@ -345,6 +436,7 @@ impl Discovery {
                     .and_then(|sid| ts.scores.get(&sid))
                     .map(|s| s.strategy.describe()),
                 active_is_passthrough: ts.phase == NetPhase::Active && ts.active.is_none(),
+                probation: ts.probation,
                 best: ts
                     .best()
                     .map(|s| (s.strategy.describe(), s.successes, s.trials)),
@@ -376,32 +468,30 @@ fn sanitize_injector_hops(v: Option<u8>) -> Option<u8> {
 fn sanitize_restored_target(
     pt: &PersistedTarget,
     gen: &DefaultGenerator,
-) -> Option<(
-    NetPhase,
-    Vec<StrategyId>,
-    Option<StrategyId>,
-    HashMap<StrategyId, ScoredStrategy>,
-    u8,
-    Option<usize>,
-)> {
+) -> Option<RestoredTarget> {
+    let now = Instant::now();
     let mut tried = Vec::with_capacity(pt.tried.len());
     let mut seen = HashSet::new();
     for id in &pt.tried {
         if !seen.insert(*id) {
             continue;
         }
-        if gen.get_by_id(*id).is_none() {
-            return None;
-        }
+        gen.get_by_id(*id)?;
         tried.push(*id);
+    }
+
+    let mut ruled_out_at = HashMap::new();
+    for ro in &pt.ruled_out {
+        gen.get_by_id(ro.id)?;
+        // Only candidates actually ruled out count; ignore stray entries.
+        let at = instant_from_unix(ro.failed_at_unix, now);
+        ruled_out_at.entry(ro.id).or_insert(at);
     }
 
     let mut scores = HashMap::new();
     for sc in &pt.scores {
         let id = sc.strategy.id();
-        let Some(canon) = gen.get_by_id(id) else {
-            return None;
-        };
+        let canon = gen.get_by_id(id)?;
         if !tried.contains(&id) && pt.active != Some(id) {
             continue;
         }
@@ -416,6 +506,7 @@ fn sanitize_restored_target(
                 successes: sc.successes,
                 consecutive_success: 0,
                 last_success: None,
+                last_failure: ruled_out_at.get(&id).copied(),
                 quality: sc.quality.clone(),
             },
         );
@@ -423,9 +514,7 @@ fn sanitize_restored_target(
 
     let active = match pt.active {
         Some(id) => {
-            if !scores.contains_key(&id) {
-                return None;
-            }
+            scores.get(&id)?;
             Some(id)
         }
         None => None,
@@ -440,9 +529,7 @@ fn sanitize_restored_target(
         }
         NetPhase::Active => {
             // export never persists Active passthrough; require a promoted strategy
-            if active.is_none() {
-                return None;
-            }
+            active?;
             NetPhase::Active
         }
         NetPhase::Exhausted => {
@@ -453,14 +540,16 @@ fn sanitize_restored_target(
         }
     };
 
-    Some((
+    Some(RestoredTarget {
         phase,
         tried,
         active,
         scores,
-        pt.consecutive_failure,
-        pt.grid_size_at_exhaustion,
-    ))
+        consecutive_failure: pt.consecutive_failure,
+        grid_size_at_exhaustion: pt.grid_size_at_exhaustion,
+        ruled_out_at,
+        exhausted_attempts: pt.exhausted_attempts.min(16),
+    })
 }
 
 /// Most recent activity of any kind on a target (assignment or verdict).
@@ -468,6 +557,24 @@ fn last_activity(ts: &TargetState) -> Instant {
     ts.last_assigned_at
         .unwrap_or(ts.created_at)
         .max(ts.updated_at)
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Translate a persisted wall-clock timestamp back to a monotonic `Instant`.
+/// Unknown (`0`) or future timestamps are treated as "now" so they are not
+/// retried before their backoff has actually elapsed.
+fn instant_from_unix(unix: u64, now: Instant) -> Instant {
+    if unix == 0 {
+        return now;
+    }
+    let age = unix_now().saturating_sub(unix);
+    now.checked_sub(Duration::from_secs(age)).unwrap_or(now)
 }
 
 /// Crude registered domain (eTLD+1) — no Public Suffix List. Keeps the last two
@@ -520,7 +627,8 @@ fn better_seed(a: &StrategyQuality, b: &StrategyQuality) -> std::cmp::Ordering {
 /// Ids are deduped across layers (first tier wins). No ISP label or cross-ISP
 /// lookup is required for any of these signals.
 fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(StrategyId, SeedTier)> {
-    let reg = registered_domain(target);
+    let (target_host, target_family) = key_family(target);
+    let reg = registered_domain(target_host);
     let mut out: Vec<(StrategyId, SeedTier)> = Vec::new();
     let mut seen: HashSet<StrategyId> = HashSet::new();
 
@@ -537,8 +645,12 @@ fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(Strateg
         if k == target || ts.phase != NetPhase::Active {
             continue;
         }
+        let (host, family) = key_family(k);
+        if family != target_family {
+            continue;
+        }
         let Some(id) = ts.active else { continue };
-        if registered_domain(k) == reg {
+        if registered_domain(host) == reg {
             sib.push((id, quality_of(ts, id)));
         }
     }
@@ -558,11 +670,15 @@ fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(Strateg
         if k == target || ts.phase != NetPhase::Active {
             continue;
         }
+        let (_, family) = key_family(k);
+        if family != target_family {
+            continue;
+        }
         let Some(id) = ts.active else { continue };
         let score = ts.scores.get(&id);
-        let entry = house.entry(id).or_insert_with(|| {
-            (0, 0, 0, StrategyQuality::default())
-        });
+        let entry = house
+            .entry(id)
+            .or_insert_with(|| (0, 0, 0, StrategyQuality::default()));
         entry.0 = entry.0.saturating_add(1); // number of targets using this strategy
         if let Some(score) = score {
             entry.1 = entry.1.saturating_add(score.successes);
@@ -579,8 +695,9 @@ fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(Strateg
             (0, 0) => std::cmp::Ordering::Equal,
             (0, _) => std::cmp::Ordering::Greater,
             (_, 0) => std::cmp::Ordering::Less,
-            (at, bt) => ((*b_successes as u64) * (at as u64))
-                .cmp(&((*a_successes as u64) * (bt as u64))),
+            (at, bt) => {
+                ((*b_successes as u64) * (at as u64)).cmp(&((*a_successes as u64) * (bt as u64)))
+            }
         };
         b_targets
             .cmp(a_targets)
@@ -605,13 +722,17 @@ fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(Strateg
         if k == target || ts.phase != NetPhase::Discover {
             continue;
         }
+        let (_, family) = key_family(k);
+        if family != target_family {
+            continue;
+        }
         for (id, score) in &ts.scores {
             if score.successes == 0 || ts.tried.contains(id) {
                 continue;
             }
-            let entry = evidence.entry(*id).or_insert_with(|| {
-                (0, 0, 0, StrategyQuality::default())
-            });
+            let entry = evidence
+                .entry(*id)
+                .or_insert_with(|| (0, 0, 0, StrategyQuality::default()));
             entry.0 = entry.0.saturating_add(1);
             entry.1 = entry.1.saturating_add(score.successes);
             entry.2 = entry.2.saturating_add(score.trials);
@@ -627,8 +748,9 @@ fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(Strateg
             (0, 0) => std::cmp::Ordering::Equal,
             (0, _) => std::cmp::Ordering::Greater,
             (_, 0) => std::cmp::Ordering::Less,
-            (at, bt) => ((*b_successes as u64) * (at as u64))
-                .cmp(&((*a_successes as u64) * (bt as u64))),
+            (at, bt) => {
+                ((*b_successes as u64) * (at as u64)).cmp(&((*a_successes as u64) * (bt as u64)))
+            }
         };
         b_targets
             .cmp(a_targets)
@@ -706,6 +828,8 @@ pub struct TargetSummary {
     pub from_disk: bool,
     pub active: Option<String>,
     pub active_is_passthrough: bool,
+    /// Active strategy is on network-change probation.
+    pub probation: bool,
     pub best: Option<(String, u32, u32)>,
 }
 
@@ -1085,7 +1209,7 @@ mod tests {
 
     #[test]
     fn house_strategy_ranking_aggregates_quality_across_the_whole_network() {
-        use crate::profile::{ScoredStrategy, StrategyQuality, TargetState};
+        use crate::profile::{ScoredStrategy, TargetState};
         use crate::strategy::DefaultGenerator;
 
         let generator = DefaultGenerator::new(&EvasionConfig::default());
@@ -1106,8 +1230,12 @@ mod tests {
             let mut score = ScoredStrategy::new(strategy.clone());
             score.trials = 2;
             score.successes = 2;
-            score.quality.record_success(Some(Duration::from_millis(100)), retx);
-            score.quality.record_success(Some(Duration::from_millis(120)), retx);
+            score
+                .quality
+                .record_success(Some(Duration::from_millis(100)), retx);
+            score
+                .quality
+                .record_success(Some(Duration::from_millis(120)), retx);
             target.scores.insert(strategy.id(), score);
             map.insert(host.to_owned(), target);
         }
@@ -1206,6 +1334,8 @@ mod tests {
                 server_initial_ttl: Some(42),
                 injector_hops: Some(200),
                 grid_size_at_exhaustion: None,
+                ruled_out: vec![],
+                exhausted_attempts: 0,
             }],
         );
         assert_eq!(d.load_persisted(&file), (1, 0));
@@ -1233,6 +1363,8 @@ mod tests {
                 server_initial_ttl: Some(128),
                 injector_hops: Some(5),
                 grid_size_at_exhaustion: None,
+                ruled_out: vec![],
+                exhausted_attempts: 0,
             }],
         );
         let d2 = Discovery::new(&EvasionConfig::default());
@@ -1261,6 +1393,8 @@ mod tests {
                 server_initial_ttl: Some(64),
                 injector_hops: Some(5),
                 grid_size_at_exhaustion: None,
+                ruled_out: vec![],
+                exhausted_attempts: 0,
             }],
         );
         let d = Discovery::new(&EvasionConfig::default());
@@ -1629,6 +1763,20 @@ mod tests {
         assert_eq!(promoted.len(), 1, "only the Active-with-strategy target");
         assert_eq!(promoted[0].0, id1);
         assert!(promoted[0].1.successes >= 2);
+    }
+
+    #[test]
+    fn probation_active_marks_only_active_targets() {
+        let disc = Discovery::new(&EvasionConfig::default());
+        disc.assign("open.example", None);
+        disc.record("open.example", None, FlowOutcome::Success); // Active passthrough
+        disc.assign("blocked.example", None);
+        disc.record("blocked.example", None, FlowOutcome::DpiReset); // Discover
+
+        assert_eq!(disc.probation_active(), 1);
+        let m = disc.targets.lock();
+        assert!(m.get("open.example").unwrap().probation);
+        assert!(!m.get("blocked.example").unwrap().probation);
     }
 }
 

@@ -1,6 +1,6 @@
 use std::ffi::CString;
 
-use crate::config::EvasionConfig;
+use crate::config::{DnsPolicy, EvasionConfig};
 use crate::error::CoreError;
 use crate::filter::templates as t;
 
@@ -32,6 +32,13 @@ pub fn build(cfg: &EvasionConfig) -> Result<Filters, CoreError> {
             "dns_upstream is not supported: UDP/53 redirect is not implemented; remove dns_upstream"
                 .into(),
         ));
+    }
+    if cfg.dns != DnsPolicy::Off {
+        return Err(CoreError::Config(format!(
+            "DNS interception is not implemented: --dns {} cannot be honored. \
+             Use --dns off; the engine reports the OS DNS servers instead of rewriting them",
+            cfg.dns.as_arg()
+        )));
     }
     let maxpayload = t::MAXPAYLOAD_FMT.replace("{n}", &cfg.max_payload_filter.to_string());
     let ports = cfg.effective_tls_ports();
@@ -267,6 +274,37 @@ mod tests {
             msg.contains("UDP/53 redirect is not implemented"),
             "msg: {msg}"
         );
+    }
+
+    #[test]
+    fn dns_policies_other_than_off_are_rejected() {
+        let auto = EvasionConfig {
+            dns: DnsPolicy::Auto,
+            ..Default::default()
+        };
+        let err = match build(&auto) {
+            Ok(_) => panic!("--dns auto must be rejected"),
+            Err(e) => e,
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("not implemented"), "msg: {msg}");
+        assert!(msg.contains("--dns auto"), "msg: {msg}");
+
+        let custom = EvasionConfig {
+            dns: DnsPolicy::Custom("1.1.1.1:1253".parse().unwrap()),
+            ..Default::default()
+        };
+        let err = match build(&custom) {
+            Ok(_) => panic!("--dns <ip> must be rejected"),
+            Err(e) => e,
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("not implemented"), "msg: {msg}");
+        assert!(msg.contains("1.1.1.1:1253"), "msg: {msg}");
+
+        // The default is Off, so a default config still builds.
+        assert_eq!(EvasionConfig::default().dns, DnsPolicy::Off);
+        assert!(build(&EvasionConfig::default()).is_ok());
     }
 
     #[test]

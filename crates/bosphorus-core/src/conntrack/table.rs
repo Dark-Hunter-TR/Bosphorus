@@ -377,6 +377,6 @@ mod tests {
                 t.len()
             );
         }
-        assert!(t.len() > 0 && t.len() <= bound);
+        assert!(!t.is_empty() && t.len() <= bound);
     }
 }

@@ -50,6 +50,17 @@ pub struct PersistedScore {
     pub quality: StrategyQuality,
 }
 
+/// A ruled-out candidate plus the wall-clock time it failed. Used to retry only
+/// candidates whose negative evidence is old enough, instead of clearing the
+/// whole sweep on every exhaustion cooldown.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PersistedRuleOut {
+    pub id: StrategyId,
+    /// Unix seconds. `0` means "unknown" and is treated as very old.
+    #[serde(default)]
+    pub failed_at_unix: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PersistedTarget {
     pub key: String,
@@ -63,6 +74,12 @@ pub struct PersistedTarget {
     #[serde(default)]
     pub injector_hops: Option<u8>,
     pub grid_size_at_exhaustion: Option<usize>,
+    /// Per-candidate failure times for adaptive backoff. Absent in older files.
+    #[serde(default)]
+    pub ruled_out: Vec<PersistedRuleOut>,
+    /// Completed exhaustion backoff rounds. Absent in older files.
+    #[serde(default)]
+    pub exhausted_attempts: u8,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -245,6 +262,8 @@ mod tests {
                 server_initial_ttl: Some(128),
                 injector_hops: Some(4),
                 grid_size_at_exhaustion: None,
+                ruled_out: vec![],
+                exhausted_attempts: 0,
             }],
         )
     }

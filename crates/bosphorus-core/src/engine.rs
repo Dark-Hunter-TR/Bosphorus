@@ -13,7 +13,7 @@ use crate::conntrack::{self, FlowKey, FlowOutcome, FlowTable};
 use crate::discovery::{Discovery, DiscoveryEvent, TargetSummary, VerdictTiming};
 use crate::error::CoreError;
 use crate::packet::{find_sni, looks_like_client_hello, PacketView};
-use crate::profile::{NetPhase, TrialKind, TrialRecord};
+use crate::profile::{IpFamily, NetPhase, TrialKind, TrialRecord};
 use crate::source_sink::{
     CaptureMeta, ChecksumOp, ChecksumWhich, PacketSink, PacketSource, SendBatch,
 };
@@ -69,11 +69,29 @@ const MEM_EVERY: Duration = Duration::from_secs(60);
 /// How often `tick` sweeps stale discovery targets.
 const EVICT_EVERY: Duration = Duration::from_secs(60);
 
-/// Injected NetKey source. Returns `(human, key)` — a readable description and
-/// the hashed profile-file stem. The CLI wraps its Windows IP-Helper
-/// `netkey::compute`; tests pass a scripted stub. Keeps `bosphorus-core`
-/// platform-agnostic.
-pub type NetKeyFn = Arc<dyn Fn() -> (String, String) + Send + Sync>;
+/// A network identity: an opaque hashed key plus a readable description of the
+/// inputs. Produced by the platform layer (CLI NetKey provider); kept in core
+/// so the engine never depends on Windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkIdentity {
+    /// Readable identity fields (adapter, gateway/subnet, DNS, MTU). Logged.
+    pub human: String,
+    /// Hashed, versioned file stem. Used for profile namespacing.
+    pub key: String,
+}
+
+impl NetworkIdentity {
+    pub fn new(human: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            human: human.into(),
+            key: key.into(),
+        }
+    }
+}
+
+/// Injected NetKey source. The CLI wraps its Windows IP-Helper `netkey::compute`;
+/// tests pass a scripted stub. Keeps `bosphorus-core` platform-agnostic.
+pub type NetKeyFn = Arc<dyn Fn() -> NetworkIdentity + Send + Sync>;
 
 /// Everything scoped to one network. Swapped wholesale on a live rebind so the
 /// per-packet path never sees a half-updated view.
@@ -88,27 +106,22 @@ struct NetworkSession {
     /// never persisted — a failed fingerprint must not pollute a real network's
     /// file).
     profile: Option<ProfilePaths>,
-    /// Readable NetKey inputs, for logging.
-    #[allow(dead_code)]
-    net_human: Option<String>,
 }
 
 /// Build a fresh session for `profile` (loading its persisted state if present).
 /// Shared by `Engine::new` (initial session) and `Engine::rebind`.
+///
+/// Only the exact `<net_key>.json` is loaded. A missing file is treated as a
+/// new network: another network's profile is never silently adopted, because
+/// its `Active` strategy and sweep history are not evidence for this path.
 fn build_session(
     cfg: &EvasionConfig,
     profile: Option<ProfilePaths>,
     net_human: Option<String>,
-    adopt_on_drift: bool,
 ) -> NetworkSession {
     let discovery = Discovery::new(cfg);
     if let Some(p) = &profile {
-        let loaded = if adopt_on_drift {
-            crate::profile::persist::load(&p.dir, &p.net_key)
-        } else {
-            crate::profile::persist::load_exact(&p.dir, &p.net_key)
-        };
-        match loaded {
+        match crate::profile::persist::load_exact(&p.dir, &p.net_key) {
             Some(file) => {
                 let grew = file.grid_signature != discovery.grid_signature();
                 let (restored, degraded) = discovery.load_persisted(&file);
@@ -123,14 +136,15 @@ fn build_session(
             ),
         }
     }
+    if let Some(human) = &net_human {
+        tracing::info!(target: "bosphorus::net", identity = %human, "network identity");
+    }
     NetworkSession {
         discovery,
         censored: CensoredIps::default(),
         profile,
-        net_human,
     }
 }
-
 pub struct Engine {
     cfg: EvasionConfig,
     flows: FlowTable,
@@ -179,7 +193,7 @@ impl Engine {
         let flows = FlowTable::new(cfg.conntrack.idle_timeout, cfg.conntrack.max_flows);
         // Initial session from the configured profile (discovery runs only; the
         // CLI passes `profile: None` for forced `--strategy` runs).
-        let session = build_session(&cfg, cfg.profile.clone(), None, true);
+        let session = build_session(&cfg, cfg.profile.clone(), None);
 
         let now = Instant::now();
         Self {
@@ -356,7 +370,7 @@ impl Engine {
         now: Instant,
     ) -> Decision {
         // Retransmit-aware + flow context in one lock acquisition.
-        let (strategy_applied, hops, cached_target, remote_initial_ttl) = self
+        let (strategy_applied, hops, cached_target, remote_initial_ttl, cached_trial) = self
             .flows
             .peek(key, |st| {
                 (
@@ -364,16 +378,58 @@ impl Engine {
                     st.hops_to_server,
                     st.target_key.clone(),
                     st.remote_initial_ttl,
+                    st.trial,
                 )
             })
-            .unwrap_or((false, None, None, None));
+            .unwrap_or((false, None, None, None, None));
         if strategy_applied {
-            tracing::debug!(
-                target: "bosphorus::strategy",
-                server_ip = %key.server_ip, client_port = key.client_port,
-                "ClientHello retransmit after strategy already applied; passthrough"
-            );
-            return Decision::ForwardOriginal;
+            // The first ClientHello was mutated. A later one on the same flow
+            // is a retransmit (the original or our batch was lost), so replay
+            // the *same* candidate rather than letting a bare retransmit hit
+            // the DPI. No new trial is assigned and attribution stays on the
+            // original one.
+            let Some(trial) = cached_trial else {
+                return Decision::ForwardOriginal;
+            };
+            let Some(id) = trial.id else {
+                return Decision::ForwardOriginal; // control / passthrough trial
+            };
+            let Some(strat) = discovery.strategy_by_id(id) else {
+                return Decision::ForwardOriginal;
+            };
+            let target = cached_target.unwrap_or_else(|| key.server_ip.to_string());
+            let ctx = TransformCtx {
+                view,
+                meta,
+                hops_to_server: hops,
+                discovered_ttl: hops,
+                max_seg: self.cfg.max_segment as usize,
+            };
+            return match apply_strategy(&strat, &ctx, out) {
+                Ok(Disposition::EmitBatchDropOriginal) => {
+                    tracing::debug!(
+                        target: "bosphorus::strategy",
+                        server = %redacted_target(&target), strategy = %strat.describe(),
+                        client_port = key.client_port,
+                        "ClientHello retransmit re-applied; batch only"
+                    );
+                    self.log_applied(&target, &strat, trial.kind, out.len());
+                    Decision::ForwardBatchOnly
+                }
+                Ok(Disposition::EmitBatchThenOriginal) => {
+                    tracing::debug!(
+                        target: "bosphorus::strategy",
+                        server = %redacted_target(&target), strategy = %strat.describe(),
+                        client_port = key.client_port,
+                        "ClientHello retransmit re-applied; batch then original"
+                    );
+                    self.log_applied(&target, &strat, trial.kind, out.len());
+                    Decision::ForwardBatchThenOriginal
+                }
+                // Unbuildable now (e.g. the retransmit lost the SNI) or a
+                // strategy that deliberately passes through: forward unchanged.
+                Ok(Disposition::PassThrough) | Err(_) => Decision::ForwardOriginal,
+            };
         }
 
         // Which strategy? forced override, or ask discovery.
@@ -412,7 +468,11 @@ impl Engine {
                         return Decision::ForwardOriginal;
                     }
                 };
-                let a = discovery.assign(&target, remote_initial_ttl);
+                // One state (and one evidence set) per `(host, family)`: an
+                // IPv4 success must not silently promote a strategy for an
+                // IPv6-only path that may be blocked differently.
+                let family = IpFamily::of(key.server_ip);
+                let a = discovery.assign_family(&target, family, remote_initial_ttl);
                 (
                     target,
                     a.strategy,
@@ -668,7 +728,10 @@ impl Engine {
             }
         }
 
-        let (human, key) = provider();
+        let (human, key) = {
+            let id = provider();
+            (id.human, id.key)
+        };
         let cur_key = self
             .session
             .load()
@@ -680,6 +743,17 @@ impl Engine {
         if key != cur_key {
             self.rebind(&key, &human, now);
             *self.last_rebind_at.lock() = Some(now);
+        } else {
+            // Same LAN/router fingerprint, but a route/address/DNS change still
+            // signals a new network *epoch* (the typical "ISP switched behind
+            // the same router" case). Keep the profile, but stop trusting every
+            // active strategy until it produces a real success again.
+            let probation = self.session.load().discovery.probation_active();
+            tracing::info!(
+                target: "bosphorus::net",
+                key = %key, human = %human, probation,
+                "network epoch changed without a NetKey change; active strategies on probation"
+            );
         }
         // Only clear `dirty` if no callback fired while we worked — otherwise
         // leave it armed so the next tick re-evaluates.
@@ -727,7 +801,7 @@ impl Engine {
         // A live rebind is a *network switch*: load only this key's own file.
         // NetKey-drift adoption is for startup recovery, not for rebind —
         // adopting here would bleed one network's learned targets into another.
-        let session = build_session(&self.cfg, profile, Some(new_human.to_string()), false);
+        let session = build_session(&self.cfg, profile, Some(new_human.to_string()));
         let restored = session.discovery.target_count();
         // The ISP pool is ISP-scoped, not network-scoped — carry it across.
         if let Some(pool) = self.isp_pool.get() {
@@ -1530,7 +1604,7 @@ mod tests {
     }
 
     #[test]
-    fn clienthello_retransmit_after_strategy_passes_through() {
+    fn clienthello_retransmit_after_strategy_reapplies_same_strategy() {
         let engine = Engine::new_with_strategy(EvasionConfig::default(), Strategy::m4_fixed());
 
         // First ClientHello -> strategy applied.
@@ -1542,14 +1616,33 @@ mod tests {
         );
         assert!(!o1.is_empty());
 
-        // Same flow, another ClientHello (a retransmit) -> unchanged, no batch.
+        // Same flow, another ClientHello (a retransmit) -> the same candidate is
+        // re-applied, so a lost first mutation does not leave a bare ClientHello
+        // for the DPI to reset.
         let mut ch2 = ch_with_sni("blocked.example", 43001);
         let mut o2 = SendBatch::new();
         assert_eq!(
             engine.process(&mut ch2, &mut out_meta(), &mut o2),
-            Decision::ForwardOriginal
+            Decision::ForwardBatchOnly
         );
-        assert!(o2.is_empty());
+        assert!(!o2.is_empty());
+
+        // Attribution stays on the original trial: the flow still has exactly
+        // one trial record and no second assignment was made.
+        let key = FlowKey {
+            client_ip: "10.0.0.5".parse().unwrap(),
+            client_port: 43001,
+            server_ip: "93.184.216.34".parse().unwrap(),
+            server_port: 443,
+        };
+        assert_eq!(
+            engine
+                .flows()
+                .peek(&key, |st| st.trial)
+                .flatten()
+                .map(|t| t.id),
+            Some(Some(Strategy::m4_fixed().id()))
+        );
     }
 
     #[test]
@@ -1630,7 +1723,7 @@ mod tests {
         let c = cell.clone();
         let f: crate::engine::NetKeyFn = Arc::new(move || {
             let k = c.lock().clone();
-            (format!("human-{k}"), k)
+            crate::engine::NetworkIdentity::new(format!("human-{k}"), k)
         });
         (f, cell)
     }
@@ -1698,11 +1791,10 @@ mod tests {
         );
     }
 
-    /// B17: startup recovers learned state after a NetKey drift (the file under
-    /// the new key is absent), while the rebind tests above keep network
-    /// isolation strict.
+    /// NetKey drift must not import another network's learned state. The old
+    /// file stays readable for its own key, but a fresh key starts empty.
     #[test]
-    fn startup_adopts_orphaned_profile_on_netkey_drift() {
+    fn startup_does_not_adopt_an_orphaned_profile_on_netkey_drift() {
         let dir = tempfile::tempdir().unwrap();
         let cfg_old = EvasionConfig {
             profile: Some(crate::config::ProfilePaths {
@@ -1734,11 +1826,15 @@ mod tests {
         };
         let fresh = Engine::new(cfg_new);
         assert!(
-            fresh
+            !fresh
                 .discovery_summary()
                 .iter()
                 .any(|t| t.key == "learned.example"),
-            "startup adopts the orphaned profile after NetKey drift"
+            "another network's Active/sweep state must not be adopted"
+        );
+        assert!(
+            crate::profile::persist::profile_path(dir.path(), "oldkey").exists(),
+            "the old profile is never deleted by a drift"
         );
     }
 
@@ -1791,6 +1887,43 @@ mod tests {
         assert!(
             !engine.netkey_dirty.load(Ordering::Relaxed),
             "dirty cleared on a same-key recompute"
+        );
+    }
+
+    #[test]
+    fn same_key_epoch_change_puts_active_strategies_on_probation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, _cell) = live_engine(dir.path(), "keyA");
+
+        engine.process(
+            &mut ch_with_sni("open.example", 52501),
+            &mut out_meta(),
+            &mut SendBatch::new(),
+        );
+        engine.process(
+            &mut inbound_appdata(52501),
+            &mut in_meta(),
+            &mut SendBatch::new(),
+        );
+        assert_eq!(
+            engine.target_phase("open.example"),
+            Some(NetPhase::Active),
+            "naked probe succeeded"
+        );
+        assert!(!engine.discovery_summary()[0].probation);
+
+        // Route/DNS notification while the NetKey stays the same.
+        engine.mark_netkey_dirty();
+        engine.tick(Instant::now() + Duration::from_secs(8));
+
+        assert_eq!(
+            engine.current_profile().unwrap().net_key,
+            "keyA",
+            "no rebind for the same key"
+        );
+        assert!(
+            engine.discovery_summary()[0].probation,
+            "active strategy must prove itself again after the epoch change"
         );
     }
 
@@ -1983,7 +2116,7 @@ mod tests {
                     }
                 }
                 let k = key_cell.lock().clone();
-                (format!("human-{k}"), k)
+                crate::engine::NetworkIdentity::new(format!("human-{k}"), k)
             })
         };
         let cfg = EvasionConfig {
@@ -2211,7 +2344,7 @@ mod tests {
             cfg,
             Arc::new(move || {
                 let k = k2.lock().clone();
-                (k.clone(), k)
+                crate::engine::NetworkIdentity::new(k.clone(), k)
             }),
         );
 

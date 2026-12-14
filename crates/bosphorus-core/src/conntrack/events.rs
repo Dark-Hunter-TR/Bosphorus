@@ -51,7 +51,7 @@ fn note_injector_hops(st: &mut FlowState, v: &PacketView<'_>) {
     // Hop 0/1 means a spoofed/local TTL (1 dies at the home router before
     // reaching any ISP middlebox). Also ignore measurements >= hops_to_server
     // so a fake packet can never reach the real server.
-    if hops < 2 || st.hops_to_server.map_or(false, |srv| hops >= srv) {
+    if hops < 2 || st.hops_to_server.is_some_and(|srv| hops >= srv) {
         return;
     }
     st.injector_hops = Some(hops);

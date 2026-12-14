@@ -119,7 +119,8 @@ fn run_service(arguments: Vec<OsString>) -> anyhow::Result<()> {
     super::security::harden_default_data_tree();
     super::security::harden_default_service_dir(&profile_dir);
     let result = (|| {
-        let (human, key) = crate::netkey::compute();
+        let identity = crate::netkey::compute();
+        let (human, key) = (identity.human, identity.key);
 
         let mut cfg = EvasionConfig {
             enable_overlap_disorder: enable_overlap,

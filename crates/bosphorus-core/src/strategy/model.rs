@@ -8,7 +8,7 @@ pub const ACK_DELTA: i32 = -66_000;
 
 /// Stable content id of a [`Strategy`] (FNV-1a over a canonical field encoding).
 /// Stable across builds so M8 can key a profile by it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct StrategyId(pub u64);
 
 /// A complete evasion strategy for one ClientHello.

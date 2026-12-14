@@ -621,7 +621,8 @@ pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
     // (resolved profile dir, net_key) — kept for the ISP pool file below.
     let mut store_ctx: Option<(PathBuf, String)> = None;
     let net_human = if strategy.is_none() {
-        let (human, key) = crate::netkey::compute();
+        let identity = crate::netkey::compute();
+        let (human, key) = (identity.human, identity.key);
         let (dir, src) = resolve_profile_dir(profile_dir_override, &key);
         profile_src = Some(src);
         store_ctx = Some((dir.clone(), key.clone()));

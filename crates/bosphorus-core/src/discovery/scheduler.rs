@@ -7,9 +7,21 @@ use crate::strategy::generator::is_overlap_family;
 use crate::strategy::model::TtlPolicy;
 use crate::strategy::{DefaultGenerator, Strategy, StrategyId};
 
-/// How long an `Exhausted` target stays dormant before re-probing (so a
-/// transient ISP/DNS failure never permanently blacklists a domain).
-const EXHAUSTED_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+/// Base cooldown for an `Exhausted` target. Doubles each completed backoff
+/// round up to [`EXHAUSTED_MAX_BACKOFF`] so a permanently blocked host does not
+/// re-sweep the whole grid every ten minutes.
+const EXHAUSTED_BASE_BACKOFF: Duration = Duration::from_secs(10 * 60);
+const EXHAUSTED_MAX_BACKOFF: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Cooldown before round `rounds + 1` of retesting an exhausted target.
+/// `10 min → 20 min → 40 min → …` capped at 24 h.
+fn exhausted_backoff(rounds: u8) -> Duration {
+    let factor = 1u32.checked_shl(rounds.min(16) as u32).unwrap_or(u32::MAX);
+    EXHAUSTED_BASE_BACKOFF
+        .checked_mul(factor)
+        .unwrap_or(EXHAUSTED_MAX_BACKOFF)
+        .min(EXHAUSTED_MAX_BACKOFF)
+}
 
 use super::verdict;
 
@@ -66,6 +78,9 @@ pub enum DiscoveryEvent {
     Demoted { strategy: String },
     /// Every grid candidate was tried and none worked.
     Exhausted { tried: usize },
+    /// The exhaustion backoff elapsed; only candidates whose own failure is at
+    /// least as old as the backoff are being re-tested.
+    Retrying { eligible: usize, backoff_s: u64 },
     /// The live grid grew past what was swept at exhaustion; the target
     /// re-entered `Discover` (with `tried` preserved).
     Revived { new_total: usize, untried: usize },
@@ -131,18 +146,11 @@ impl Scheduler {
     ) -> Assignment {
         ts.expire_in_flight(now, self.tuning.in_flight_ttl);
         let revived = Self::revive_if_grid_grew(ts, gen);
-        if ts.phase == NetPhase::Exhausted
-            && now.saturating_duration_since(ts.updated_at) >= EXHAUSTED_COOLDOWN
-        {
-            ts.phase = NetPhase::Probe;
-            ts.tried.clear();
-            ts.scores.clear();
-            ts.in_flight.clear();
-            ts.grid_size_at_exhaustion = None;
-            ts.consecutive_failure = 0;
-            ts.injector_hops = None;
-            ts.updated_at = now;
-        }
+        let retried = if revived.is_none() {
+            Self::retry_exhausted(ts, now)
+        } else {
+            None
+        };
 
         let mut a = match ts.phase {
             NetPhase::Probe => {
@@ -268,6 +276,8 @@ impl Scheduler {
 
         if revived.is_some() {
             a.event = revived;
+        } else if retried.is_some() {
+            a.event = retried;
         }
         // Set once, here, rather than per match arm above: every branch shares
         // the same target, so its measured injector distance (if any) always
@@ -302,6 +312,49 @@ impl Scheduler {
         Some(DiscoveryEvent::Revived {
             new_total: gen.len(),
             untried,
+        })
+    }
+
+    /// If an `Exhausted` target's backoff has elapsed, release only the
+    /// candidates whose own failure is at least a full backoff old and put the
+    /// target back into `Discover`. Everything else (scores, the still-recent
+    /// rule-outs) is preserved, so a target whose blocking rule changed gets
+    /// retested without re-sweeping the whole grid or forgetting what was
+    /// measured before. Returns the `Retrying` event when that happened.
+    fn retry_exhausted(ts: &mut TargetState, now: Instant) -> Option<DiscoveryEvent> {
+        if ts.phase != NetPhase::Exhausted {
+            return None;
+        }
+        let backoff = exhausted_backoff(ts.exhausted_attempts);
+        if now.saturating_duration_since(ts.updated_at) < backoff {
+            return None;
+        }
+        // Profiles written before per-candidate timestamps existed have none:
+        // treat those candidates as stale enough (the old re-sweep behaviour).
+        let eligible: Vec<StrategyId> = ts
+            .tried
+            .iter()
+            .copied()
+            .filter(|id| match ts.ruled_out_at.get(id) {
+                None => true,
+                Some(&at) => now.saturating_duration_since(at) >= backoff,
+            })
+            .collect();
+        if eligible.is_empty() {
+            return None;
+        }
+        for id in &eligible {
+            ts.ruled_out_at.remove(id);
+        }
+        ts.tried.retain(|id| !eligible.contains(id));
+        ts.phase = NetPhase::Discover;
+        ts.grid_size_at_exhaustion = None;
+        ts.consecutive_failure = 0;
+        ts.exhausted_attempts = ts.exhausted_attempts.saturating_add(1);
+        ts.updated_at = now;
+        Some(DiscoveryEvent::Retrying {
+            eligible: eligible.len(),
+            backoff_s: backoff.as_secs(),
         })
     }
 
@@ -367,9 +420,7 @@ impl Scheduler {
         // clear an unsuccessful AutoHeuristic measurement).
         if ts.injector_hops.is_none() {
             if let Some(hops) = timing.injector_hops {
-                if !fail {
-                    ts.injector_hops = Some(hops);
-                } else if id.is_none() {
+                if !fail || id.is_none() {
                     ts.injector_hops = Some(hops);
                 }
             }
@@ -435,8 +486,8 @@ impl Scheduler {
                         let park = !matches!(outcome, FlowOutcome::Blackhole)
                             || ts.scores.get(&sid).map(|s| s.failures()).unwrap_or(0)
                                 > self.tuning.suspect_retries as u32;
-                        if park && !ts.tried.contains(&sid) {
-                            ts.tried.push(sid);
+                        if park {
+                            ts.rule_out(sid, now);
                         }
                     }
                     let accept = accept_for(ts.server_initial_ttl);
@@ -459,20 +510,39 @@ impl Scheduler {
             NetPhase::Active => {
                 if ok {
                     ts.consecutive_failure = 0;
+                    ts.probation = false;
                     DiscoveryEvent::Noted
                 } else {
                     ts.consecutive_failure = ts.consecutive_failure.saturating_add(1);
-                    if ts.consecutive_failure >= self.tuning.demote_after_failure {
+                    // `Active` without a strategy means the naked Probe itself
+                    // succeeded, so there is no candidate to blame and no
+                    // promotion to protect. One failure is enough to suspect
+                    // the path changed (new DPI rule, network rotation): go
+                    // back to a naked re-probe rather than stay passthrough
+                    // until `demote_after_failure` failures pile up. A
+                    // probationary strategy is treated the same way: it has
+                    // already been invalidated by a network epoch change.
+                    let threshold = if ts.probation {
+                        self.tuning.probation_demote_after_failure.max(1)
+                    } else if ts.active.is_none() {
+                        1
+                    } else {
+                        self.tuning.demote_after_failure
+                    };
+                    if ts.consecutive_failure >= threshold {
                         let strategy = ts
                             .active
                             .and_then(|sid| ts.scores.get(&sid))
                             .map(|s| s.strategy.describe())
                             .unwrap_or_default();
-                        ts.phase = NetPhase::Discover;
+                        let was_passthrough = ts.active.is_none();
+                        ts.phase = if was_passthrough {
+                            NetPhase::Probe
+                        } else {
+                            NetPhase::Discover
+                        };
                         ts.active = None;
-                        ts.tried.clear();
-                        ts.in_flight.clear();
-                        ts.consecutive_failure = 0;
+                        ts.reset_evidence();
                         ts.compact(); // active = None -> drops every stale score
                         DiscoveryEvent::Demoted { strategy }
                     } else {
@@ -637,6 +707,120 @@ mod tests {
         // Further assigns are inert controls.
         let a2 = s.assign(&mut ts, &g, now());
         assert!(a2.strategy.is_none() && a2.kind == TrialKind::Control);
+    }
+
+    #[test]
+    fn exhausted_waits_out_backoff_before_retrying() {
+        let g = tiny_gen();
+        let s = sched();
+        let t0 = Instant::now();
+        let mut ts = TargetState::new("stubborn.example".into(), t0);
+        exhaust(&s, &mut ts, &g, t0);
+
+        // Inside the base cooldown: still dormant.
+        let a = s.assign(&mut ts, &g, t0 + Duration::from_secs(60));
+        assert!(a.id.is_none());
+        assert_eq!(ts.phase, NetPhase::Exhausted);
+
+        // After the cooldown, only the (all) stale candidates are released and
+        // the target re-enters Discover; scores from the first sweep are gone
+        // (compacted) but `tried` shrinks to just the still-recent rule-outs.
+        let later = t0 + EXHAUSTED_BASE_BACKOFF + Duration::from_secs(1);
+        let a = s.assign(&mut ts, &g, later);
+        assert_eq!(ts.phase, NetPhase::Discover);
+        assert_eq!(ts.exhausted_attempts, 1);
+        assert!(matches!(
+            a.event,
+            Some(DiscoveryEvent::Retrying { eligible: 2, .. })
+        ));
+        assert!(a.id.is_some());
+        assert!(ts.tried.is_empty(), "all stale rule-outs were released");
+    }
+
+    #[test]
+    fn retry_releases_only_candidates_whose_failure_is_old_enough() {
+        let g = tiny_gen();
+        let s = sched();
+        let t0 = Instant::now();
+        let mut ts = TargetState::new("stubborn.example".into(), t0);
+        exhaust(&s, &mut ts, &g, t0);
+        let recent = ts.tried[0];
+        let old = ts.tried[1];
+        // This candidate failed again much later than the rest.
+        ts.ruled_out_at
+            .insert(recent, t0 + Duration::from_secs(5 * 60));
+
+        let later = t0 + EXHAUSTED_BASE_BACKOFF + Duration::from_secs(1);
+        let a = s.assign(&mut ts, &g, later);
+        assert!(matches!(
+            a.event,
+            Some(DiscoveryEvent::Retrying { eligible: 1, .. })
+        ));
+        assert_eq!(ts.tried, vec![recent], "only the old failure is retested");
+        assert!(!ts.tried.contains(&old));
+        assert!(ts.ruled_out_at.contains_key(&recent));
+        assert!(!ts.ruled_out_at.contains_key(&old));
+    }
+
+    #[test]
+    fn probationary_active_strategy_demotes_after_one_failure_and_success_clears_it() {
+        let g = tiny_gen();
+        let s = sched();
+        let t0 = Instant::now();
+        let mut ts = TargetState::new("changed.example".into(), t0);
+
+        s.assign(&mut ts, &g, t0);
+        s.record(&mut ts, &g, None, FlowOutcome::DpiReset, t0); // -> Discover
+        let a = s.assign(&mut ts, &g, t0);
+        let id = a.id.unwrap();
+        s.record(&mut ts, &g, Some(id), FlowOutcome::Success, t0);
+        assert!(matches!(
+            s.record(&mut ts, &g, Some(id), FlowOutcome::Success, t0),
+            DiscoveryEvent::Promoted { .. }
+        ));
+        assert_eq!(ts.phase, NetPhase::Active);
+
+        // A same-key network epoch change puts it on probation. A success
+        // clears that without touching the promoted strategy.
+        ts.probation = true;
+        assert_eq!(
+            s.record(&mut ts, &g, Some(id), FlowOutcome::Success, t0),
+            DiscoveryEvent::Noted
+        );
+        assert!(!ts.probation);
+
+        // Re-probation: one failure now demotes instead of waiting for
+        // `demote_after_failure` (3).
+        ts.probation = true;
+        let ev = s.record(&mut ts, &g, Some(id), FlowOutcome::DpiReset, t0);
+        assert!(matches!(ev, DiscoveryEvent::Demoted { .. }));
+        assert_eq!(ts.phase, NetPhase::Discover);
+        assert!(ts.active.is_none());
+        assert!(!ts.probation);
+    }
+
+    #[test]
+    fn passthrough_active_demotes_on_the_first_failure() {
+        let g = tiny_gen();
+        let s = sched();
+        let t0 = Instant::now();
+        let mut ts = TargetState::new("open.example".into(), t0);
+
+        s.assign(&mut ts, &g, t0);
+        s.record(&mut ts, &g, None, FlowOutcome::Success, t0);
+        assert_eq!(ts.phase, NetPhase::Active);
+        assert!(ts.active.is_none(), "naked probe succeeded");
+
+        let a = s.assign(&mut ts, &g, t0);
+        assert!(a.id.is_none() && a.kind == TrialKind::Exploit);
+        let ev = s.record(&mut ts, &g, None, FlowOutcome::DpiReset, t0);
+        assert!(matches!(ev, DiscoveryEvent::Demoted { .. }));
+        assert_eq!(
+            ts.phase,
+            NetPhase::Probe,
+            "a previously-open path is re-probed naked, not swept blindly"
+        );
+        assert_eq!(ts.consecutive_failure, 0);
     }
 
     // --- M7d: parallel sweep ---

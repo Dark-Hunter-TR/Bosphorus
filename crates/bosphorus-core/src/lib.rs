@@ -25,7 +25,7 @@ pub use censored::CensoredIps;
 pub use config::{ConntrackTuning, DiscoveryTuning, EvasionConfig, NetworkTuning, ProfilePaths};
 pub use conntrack::{FlowKey, FlowOutcome};
 pub use discovery::{Discovery, DiscoveryEvent, TargetSummary};
-pub use engine::{Decision, Engine, NetKeyFn, RunStats, StopFlag};
+pub use engine::{Decision, Engine, NetKeyFn, NetworkIdentity, RunStats, StopFlag};
 pub use error::CoreError;
 pub use profile::{IspPool, NetPhase};
 pub use source_sink::{

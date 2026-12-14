@@ -85,10 +85,7 @@ fn harden_dir(dir: &Path) -> std::io::Result<()> {
             .ok()
             .map_err(|e| std::io::Error::from_raw_os_error(e.code().0))?;
         if present == 0 || dacl.is_null() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "SDDL conversion produced no DACL",
-            ));
+            return Err(std::io::Error::other("SDDL conversion produced no DACL"));
         }
 
         let path_w: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(dir.as_os_str())

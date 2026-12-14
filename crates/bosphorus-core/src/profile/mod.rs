@@ -113,6 +113,31 @@ impl SeedTier {
     }
 }
 
+/// IP address family of a target's evidence. Discovery keeps a separate state
+/// per family so an IPv4 success cannot silently promote a strategy for an
+/// IPv6-only path (and vice versa).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IpFamily {
+    V4,
+    V6,
+}
+
+impl IpFamily {
+    pub fn of(ip: std::net::IpAddr) -> Self {
+        match ip {
+            std::net::IpAddr::V4(_) => IpFamily::V4,
+            std::net::IpAddr::V6(_) => IpFamily::V6,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IpFamily::V4 => "v4",
+            IpFamily::V6 => "v6",
+        }
+    }
+}
+
 /// Recorded on a flow so the verdict can be attributed back to the trial.
 #[derive(Debug, Clone, Copy)]
 pub struct TrialRecord {
@@ -180,6 +205,21 @@ pub struct TargetState {
     /// rather than by the grid sweep, and the tier they came from. Drives the
     /// per-candidate promotion threshold. Not persisted; cleared by `compact`.
     pub seeded: HashMap<StrategyId, SeedTier>,
+
+    // --- adaptive retry backoff ---
+    /// When each ruled-out candidate last failed. `tried` says *that* it failed;
+    /// this says *when*, so an exhausted target can retry only candidates whose
+    /// evidence is old enough instead of re-sweeping the whole grid on every
+    /// cooldown. Retained by `compact`.
+    pub ruled_out_at: HashMap<StrategyId, Instant>,
+    /// How many backoff rounds this target has completed after exhaustion.
+    /// Drives the exponential cooldown (10 min → 20 min → … → 24 h).
+    pub exhausted_attempts: u8,
+    /// Runtime-only: the network epoch changed without a NetKey change, so the
+    /// currently active strategy must prove itself again. The next success
+    /// clears it; a failure demotes sooner (`probation_demote_after_failure`).
+    /// Never persisted — a restart already re-validates every target.
+    pub probation: bool,
 }
 
 impl TargetState {
@@ -200,6 +240,9 @@ impl TargetState {
             grid_size_at_exhaustion: None,
             from_disk: false,
             seeded: HashMap::new(),
+            ruled_out_at: HashMap::new(),
+            exhausted_attempts: 0,
+            probation: false,
         }
     }
 
@@ -235,6 +278,29 @@ impl TargetState {
     /// Remove `id` from `in_flight` (its verdict arrived).
     pub fn clear_in_flight(&mut self, id: StrategyId) {
         self.in_flight.retain(|f| f.id != id);
+    }
+
+    /// Rule a candidate out for this sweep and remember when it failed, so a
+    /// later backoff round can retry it selectively.
+    pub fn rule_out(&mut self, id: StrategyId, now: Instant) {
+        if !self.tried.contains(&id) {
+            self.tried.push(id);
+        }
+        self.ruled_out_at.insert(id, now);
+    }
+
+    /// Wipe all per-candidate evidence for a genuinely fresh sweep (demotion or
+    /// a network change). Keeps the target's learned path hints.
+    pub fn reset_evidence(&mut self) {
+        self.tried.clear();
+        self.scores.clear();
+        self.scores.shrink_to_fit();
+        self.in_flight.clear();
+        self.seeded.clear();
+        self.ruled_out_at.clear();
+        self.exhausted_attempts = 0;
+        self.consecutive_failure = 0;
+        self.probation = false;
     }
 
     /// Release memory a terminal-phase target no longer needs. A full sweep to

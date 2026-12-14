@@ -48,9 +48,10 @@ pub struct EvasionConfig {
     /// config construction (`Some(ip)` redirects UDP/53 to `(ip, 1253)`).
     pub dns_upstream: Option<IpAddr>,
 
-    /// How outbound UDP/53 DNS queries are handled. Defaults to [`DnsPolicy::Auto`]
-    /// so ISP DNS hijacking (Türk Telekom, Vodafone, etc.) is bypassed via
-    /// non-53 public DNS servers with automatic failover.
+    /// How outbound UDP/53 DNS queries are handled. Defaults to
+    /// [`DnsPolicy::Off`]: DNS interception is **not implemented** (see
+    /// [`filter::build`](crate::filter::build)), so any other value is rejected
+    /// at startup instead of pretending to bypass ISP DNS hijacking.
     pub dns: DnsPolicy,
 
     /// What to do about HTTP/3. See [`QuicPolicy`].
@@ -129,7 +130,7 @@ impl EvasionConfig {
             || self.ttl_override.is_some()
     }
 
-    /// Effective DNS redirect policy (`dns_upstream` overrides `dns` if set).
+    /// Effective DNS policy (`dns_upstream` overrides `dns` if set).
     pub fn effective_dns_policy(&self) -> DnsPolicy {
         if let Some(ip) = self.dns_upstream {
             return DnsPolicy::Custom(SocketAddr::new(ip, 1253));
@@ -139,15 +140,20 @@ impl EvasionConfig {
 }
 
 /// How outbound UDP/53 DNS queries are treated.
+///
+/// Only [`DnsPolicy::Off`] is implemented today. `Auto`/`Custom` exist so a
+/// config written for the intended feature fails loudly (instead of silently
+/// doing nothing) and so the enum stays stable for a future implementation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum DnsPolicy {
-    /// Do not intercept UDP/53.
-    Off,
-    /// Redirect public-domain UDP/53 queries to non-53 public DNS resolvers
-    /// with automatic failover if an upstream stops responding.
+    /// Do not intercept UDP/53 (the only implemented policy).
     #[default]
+    Off,
+    /// Reserved: redirect public-domain UDP/53 queries to non-53 public DNS
+    /// resolvers with automatic failover. Currently rejected at startup.
     Auto,
-    /// Redirect public-domain UDP/53 queries to a user-specified `ip:port`.
+    /// Reserved: redirect public-domain UDP/53 queries to a user-specified
+    /// `ip:port`. Currently rejected at startup.
     Custom(SocketAddr),
 }
 
@@ -299,6 +305,11 @@ pub struct DiscoveryTuning {
     /// Consecutive failures of the active strategy before it is demoted and
     /// discovery restarts for that target.
     pub demote_after_failure: u8,
+    /// Failures before a **probationary** active strategy is demoted. Every
+    /// `Active` target is put on probation when the network epoch changes but
+    /// the NetKey does not (same router/LAN fingerprint, different ISP path).
+    /// `1` = a single real failure is enough; the next success clears it.
+    pub probation_demote_after_failure: u8,
     /// How many times a `Discover` candidate may hit a **transient** failure
     /// ([`Blackhole`](crate::conntrack::FlowOutcome::Blackhole) — momentary loss,
     /// congestion) before it is ruled out for the sweep. `0` restores the old
@@ -330,6 +341,7 @@ impl Default for DiscoveryTuning {
         Self {
             promote_after_success: 2,
             demote_after_failure: 3,
+            probation_demote_after_failure: 1,
             suspect_retries: 1,
             in_flight_ttl: Duration::from_secs(15),
             target_idle_evict: Duration::from_secs(24 * 3600),

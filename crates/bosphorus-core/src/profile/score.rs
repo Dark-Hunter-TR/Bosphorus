@@ -88,6 +88,8 @@ pub struct ScoredStrategy {
     /// "in a row" is a within-session notion, so a reloaded sweep restarts it.
     pub consecutive_success: u8,
     pub last_success: Option<Instant>,
+    /// When this candidate last failed (for diagnostics and retry backoff).
+    pub last_failure: Option<Instant>,
     /// Latency / retransmit quality (populated from verdict timing).
     pub quality: StrategyQuality,
 }
@@ -100,6 +102,7 @@ impl ScoredStrategy {
             successes: 0,
             consecutive_success: 0,
             last_success: None,
+            last_failure: None,
             quality: StrategyQuality::default(),
         }
     }
@@ -112,6 +115,7 @@ impl ScoredStrategy {
             self.quality.record_success(timing.latency, timing.retx);
         } else {
             self.consecutive_success = 0;
+            self.last_failure = Some(now);
         }
     }
     pub fn failures(&self) -> u32 {
