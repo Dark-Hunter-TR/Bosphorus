@@ -1,8 +1,8 @@
 //! Linux NFQUEUE packet source and original-packet verdict sink.
 //!
 //! The source and sink share one queue socket because packet IDs and verdicts
-//! belong to the queue session. Generated batch packets deliberately use a
-//! separate, not-yet-implemented sender.
+//! belong to the queue session. Generated batch packets use a separate marked
+//! raw-socket sender so they cannot consume the original packet's verdict.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
