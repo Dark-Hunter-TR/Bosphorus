@@ -381,9 +381,7 @@ impl PacketSink for NfQueueSink {
         if session.raw_sender.is_none() {
             // Open lazily so pass-through-only sessions do not require
             // CAP_NET_RAW until a strategy actually emits generated packets.
-            session.raw_sender = Some(crate::raw_send::RawPacketSender::new(
-                session.fwmark,
-            ));
+            session.raw_sender = Some(crate::raw_send::RawPacketSender::new(session.fwmark));
         }
         let sender = session.raw_sender.as_mut().expect("sender initialized");
         for item in &batch.items {
