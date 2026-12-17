@@ -322,7 +322,7 @@ A Cargo workspace of four crates:
 | `bosphorus-core` | The engine: packet parsing, connection tracking, the strategy model, the grid generator, the discovery scheduler, per-network persistence. Platform-agnostic — no dependency on WinDivert or Windows APIs. |
 | `bosphorus-divert` | A thin, allocation-free safe wrapper around WinDivert 2.2. |
 | `bosphorus-cli` | The Windows `bosphorus` binary. Wires the WinDivert backend into the core engine and provides the Windows Service host and CLI. |
-| `bosphorus-linux` | Linux network identity discovery (IPv4/IPv6 routes, MTU, DNS) and route-change monitoring. NFQUEUE packet interception and a Linux CLI are not implemented yet. |
+| `bosphorus-linux` | Linux network identity discovery, route-change monitoring, an initial NFQUEUE source/verdict backend, marked raw IPv4/IPv6 batch sending, and TCP/UDP checksum repair. Not yet wired to a Linux CLI/service or nftables lifecycle; runtime integration tests are pending. |
 
 ## Requirements
 
