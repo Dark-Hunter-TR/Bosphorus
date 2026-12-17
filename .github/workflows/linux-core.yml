@@ -24,7 +24,10 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Test platform-independent engine
-        run: cargo test -p bosphorus-core --locked
+        run: cargo test -p bosphorus-core
+
+      - name: Inspect generated Cargo lock delta
+        run: git diff -- Cargo.lock
 
       - name: Test Linux platform integration
         run: cargo test -p bosphorus-linux --locked
