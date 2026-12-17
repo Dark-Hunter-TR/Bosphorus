@@ -33,6 +33,7 @@ bazında hatırlar — elle hiçbir ayar yapmadan.
 - [Gereksinimler](#gereksinimler)
 - [Kaynaktan derleme](#kaynaktan-derleme)
 - [Build almak](#build-almak)
+- [Linux kurulumu](#linux-kurulumu)
 - [Komut satırı kullanımı](#komut-satırı-kullanımı)
 - [Windows Hizmeti olarak çalıştırma](#windows-hizmeti-olarak-çalıştırma)
 - [Dosyalar, klasörler ve günlükler](#dosyalar-klasörler-ve-günlükler)
@@ -320,49 +321,58 @@ Derlemenizin gönderdiği tam gridi yazdırmak için
 
 ## Proje yapısı
 
-Dört crate'lik bir Cargo workspace'i:
+Cargo workspace'i beş crate'ten oluşur:
 
 | Crate | Rolü |
 |---|---|
-| `bosphorus-core` | Motor: paket ayrıştırma, bağlantı takibi, strateji modeli, grid üretici, keşif zamanlayıcısı ve ağ bazında kalıcılık. Platform bağımsızdır; WinDivert'e veya Windows API'lerine bağımlı değildir. |
-| `bosphorus-divert` | WinDivert 2.2 çevresinde ince, tahsissiz (allocation-free) güvenli bir sarmalayıcı. |
-| `bosphorus-cli` | Windows `bosphorus` ikili dosyası. WinDivert arka ucunu çekirdek motora bağlar ve Windows Hizmeti ile CLI'yi sağlar. |
-| `bosphorus-linux` | Linux ağ kimliği keşfi, rota değişikliği izleme, ilk NFQUEUE paket/verdict altyapısı, işaretli IPv4/IPv6 raw batch gönderimi ve TCP/UDP checksum onarımı. Henüz Linux CLI/servisine veya nftables yaşam döngüsüne bağlanmadı; gerçek trafik entegrasyon testleri bekliyor. |
+| `bosphorus-core` | Ortak motor: paket ayrıştırma, bağlantı takibi, strateji üretimi, keşif ve ağ bazında profil saklama. |
+| `bosphorus-divert` | Windows için WinDivert 2.2 etrafında ince ve güvenli bir sarmalayıcı. |
+| `bosphorus-cli` | Windows `bosphorus.exe` uygulaması, WinDivert arka ucu, Windows Hizmeti ve CLI. |
+| `bosphorus-linux` | Linux ağ kimliği ve rota takibi, NFQUEUE paket yakalama/karar mekanizması, işaretli raw-packet gönderimi ve checksum onarımı. |
+| `bosphorus-linux-cli` | Linux `bosphorus` çalışma zamanı. NFQUEUE'yu ortak motora bağlar, profilleri saklar, rota değişikliklerini izler ve systemd ile çalışır. |
 
 ## Gereksinimler
 
-- **Windows x64.**
-- WinDivert sürücüsünü açan her şey için **Yönetici hakları** (`--engine`,
-  `--selftest`, `--passthru`, `--observe`, `service install`).
-  `--check-filters`, `--discovery-demo`, `--mem-bench` ve `service status`
-  yükseltme gerektirmez.
-- **WinDivert 2.2.2 sürücüsü yüklenebilmelidir.** HVCI/Bellek Bütünlüğü,
-  Smart App Control ya da bir WDAC politikası, kendi gözlerinde imzasız olan
-  bir sürücüyü boot'ta sessizce engelleyebilir. `service install`, hizmeti
-  kaydetmeden önce sürücünün yüklendiğini kontrol eder ve yükleyemezse
-  reddeder (ya da `--force` ile uyarır).
-- **Sabit bir kurulum yolu.** WinDivert, sürücüsünü `bosphorus.exe`'nin
-  bulunduğu yerden kaydeder; yürütülebilir dosyayı sonradan taşımak hizmeti
-  ve sürücüyü bozar. Kalıcı bir yerde tutun, ya da
-  `service install --install-dir` kullanın.
-- Kaynaktan derlemek için `x86_64-pc-windows-msvc` hedefli **Rust** (kararlı,
-  1.80 veya üzeri).
+### Windows
 
+- **Windows x64.**
+- WinDivert sürücüsünü açan komutlar için **Yönetici hakları** gerekir
+  (`--engine`, `--selftest`, `--passthru`, `--observe` ve
+  `service install`). `--check-filters`, `--discovery-demo`,
+  `--mem-bench` ve `service status` gibi tanılama komutları yükseltme
+  gerektirmez.
+- **WinDivert 2.2.2 sürücüsü yüklenebilmelidir.** HVCI/Bellek Bütünlüğü,
+  Smart App Control veya WDAC politikası, imzasız kabul ettiği sürücüyü
+  engelleyebilir. Hizmet yükleyicisi, kaydetmeden önce sürücünün
+  yüklenebildiğini kontrol eder.
+- **Sabit bir kurulum yolu** kullanın. WinDivert sürücüsünü
+  `bosphorus.exe` dosyasının bulunduğu dizinden kaydeder; dosyayı sonradan
+  taşımak hizmeti bozabilir. Kalıcı bir dizin seçin veya
+  `service install --install-dir` kullanın.
+- Kaynaktan derlemek için `x86_64-pc-windows-msvc` hedefli **Rust stable**
+  gerekir.
+
+### Linux (deneysel)
+
+- **Linux x86_64** ve Netfilter NFQUEUE (`nfnetlink_queue`) ile nftables
+  (`nf_tables`) desteği olan bir çekirdek.
+- Paketli kurulum için **systemd, nftables ve dağıtımın paket yöneticisi**.
+- NFQUEUE soketini açmak ve raw socket kullanmak için root yetkisi veya
+  gerekli yetenekler (`CAP_NET_ADMIN` ve `CAP_NET_RAW`).
+- Linux desteği henüz üretim kullanımı için hazır kabul edilmez. Güncel
+  sınırlamalar için [Linux destek notlarına](docs/linux-support.md) bakın.
 ## Kaynaktan derleme
 
-> **Elinizde Windows makine yok mu?** `main`'e her push, her pull request ve
-> [`build`](../../actions/workflows/build.yml) iş akışının her manuel
-> çalıştırması, `bosphorus.exe`'yi GitHub'ın barındırdığı bir Windows
-> runner'da derler ve (`WinDivert.dll` / `WinDivert64.sys` ile birlikte)
-> indirilebilir bir iş akışı çıktısı olarak yükler. En son yeşil çalışmanın
-> **Summary** sayfasından **Artifacts** altındaki `bosphorus-windows-x64`'ü
-> indirin. Yerel bir Rust kurulumu ya da WinDivert indirmesi gerekmez.
-> *Belirli bir sürümü* derlemek için [build almak](#build-almak) bölümüne
-> bakın.
+> **Windows makineniz yok mu?** `main` dalına yapılan push'lar, pull
+> request'ler ve [build iş akışının](.github/workflows/build.yml) manuel
+> çalıştırmaları Windows ikili dosyasını GitHub Actions üzerinde derler.
+> Çıktıyı ilgili çalışmanın **Summary** sayfasından indirebilirsiniz.
+> Belirli bir sürüm oluşturmak için [build alma](#build-almak) bölümüne bakın.
 
-1. **WinDivert 2.2.2 ikili dosyalarını edinin.** `basil00/WinDivert` v2.2.2
-   sürümünden resmi `WinDivert-2.2.2-A.zip` dosyasını indirin ve şu yol
-   oluşacak şekilde açın:
+1. **WinDivert 2.2.2 dosyalarını edinin.** Resmî
+   [WinDivert v2.2.2 sürümünden](https://github.com/basil00/WinDivert/releases/tag/v2.2.2)
+   `WinDivert-2.2.2-A.zip` dosyasını indirin ve şu dosyalar oluşacak şekilde
+   açın:
 
    ```
    assets/WinDivert-2.2.2-A/x64/WinDivert.dll
@@ -370,53 +380,151 @@ Dört crate'lik bir Cargo workspace'i:
    assets/WinDivert-2.2.2-A/x64/WinDivert.lib
    ```
 
-   `assets/` git tarafından yok sayılır. `.cargo/config.toml`, `WINDIVERT_PATH`'i
-   zaten workspace kökünden göreli bir yol olarak o klasöre işaret ettirir;
-   Cargo'nuz bunu yanlış işleyecek kadar eskiyse mutlak bir yola çevirin.
+   `assets/` Git tarafından yok sayılır. `.cargo/config.toml`, 
+   `WINDIVERT_PATH` değişkenini workspace köküne göre bu dizine yönlendirir.
 
-2. **Derleyin.**
-
-   ```powershell
-   cargo build --release                 # günlük optimize derleme
-   cargo build --profile release-dist    # dağıtılan çıktı: fat LTO, strip'lenmiş
-   ```
-
-3. **Test edin.**
+2. **Windows üzerinde derleyin ve test edin.**
 
    ```powershell
-   cargo test                            # birim + entegrasyon testleri, yükseltme gerekmez
+   cargo build --release
+   cargo build --profile release-dist
+   cargo test
    ```
 
+### Linux çalışma zamanını derleme
+
+Linux üzerinde WinDivert dosyalarına ihtiyaç yoktur. Rust stable aracını
+kurduktan sonra şu komutları çalıştırın:
+
+```bash
+cargo fmt --all --check
+cargo test -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --locked
+cargo clippy -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --all-targets --locked -- -D warnings
+cargo build -p bosphorus-linux-cli --features linux-runtime --release --locked
+```
+
+Çalıştırılabilir dosya `target/release/bosphorus` konumunda oluşturulur.
+Linux çalışma zamanı, ilgili yerel trafiğin NFQUEUE'ya yönlendirilmesi için
+nftables kurallarına ihtiyaç duyar. Paketle gelen systemd hizmeti, kendisine
+ait kuralları yönetir.
 ## Build almak
 
-Sürümler elle, crate başına,
-[`manual build`](../../actions/workflows/manual-build.yml) iş akışından
-belirlenir — **Run workflow**'a basın, yalnızca değiştirdiğiniz crate'leri
-doldurun, gerisini boş bırakın.
+Sürümler, [manual build iş akışında](.github/workflows/manual-build.yml)
+crate başına belirlenir. **Run workflow** seçeneğine basın, yalnızca
+değiştirdiğiniz crate'lerin sürümünü girin; diğer alanları boş bırakın.
 
-| Crate | Nedir | Ne zaman artırılır |
+| Crate | Nedir? | Ne zaman artırılır? |
 |---|---|---|
-| `bosphorus-core` | Motor: bağlantı takibi, keşif, stratejiler, kalıcılık. | Tespit ya da atlatma davranışı değiştiyse. |
-| `bosphorus-divert` | WinDivert sarmalayıcısı. | Yakalama/enjeksiyon katmanı değiştiyse. |
-| `bosphorus-cli` | `bosphorus.exe`'nin kendisi. **Release'e adını verir.** | Binary'yi kullanan birinin fark edeceği her şey. |
+| `bosphorus-core` | Ortak paket işleme ve keşif motoru. | Tespit, keşif veya atlatma davranışı değiştiğinde. |
+| `bosphorus-divert` | Windows WinDivert arka ucu. | Windows yakalama/enjeksiyon katmanı değiştiğinde. |
+| `bosphorus-cli` | Windows uygulaması. Windows release'inin sürümünü belirler. | Windows CLI veya hizmet davranışı değiştiğinde. |
+| `bosphorus-linux` | Linux ağ ve NFQUEUE arka ucu. | Linux paket yakalama, verdict, rota veya yeniden enjeksiyon davranışı değiştiğinde. |
+| `bosphorus-linux-cli` | Linux çalışma zamanı ve CLI. | Linux çalışma zamanı, hizmet veya komut davranışı değiştiğinde. |
 
-Boş bırakılan kutu, o crate'in mevcut numarasını koruması demektir; yani
-yalnızca motoru ilgilendiren bir düzeltme core `0.2.0` olarak çıkarken binary
-`0.1.0` kalabilir. `bosphorus.exe --version` ikisini birden yazar, böylece bir
-hata bildirimi hangi motorun hangi build'in içinde olduğunu da söyler.
+İş akışında `bosphorus-linux` ve `bosphorus-linux-cli` için ayrı sürüm
+alanları bulunur. Boş bırakılan alanlar mevcut sürümü korur. `test` modu,
+Windows ve Linux çıktıları oluşturur ancak commit veya tag oluşturmaz.
+`release` modu sürüm değişikliklerini commit'ler, Windows release'ini
+`bosphorus-cli` sürümüyle etiketler ve hem Windows hem Linux çalışma zamanı
+çıktılarını GitHub Release'e ekler.
 
-**Mode**, çalışmanın ne anlama geldiğini belirler:
+Linux dağıtım paketleri, `linux-vX.Y.Z` etiketi gönderildiğinde ayrı
+[Linux packages iş akışı](.github/workflows/linux-packages.yml) tarafından
+yayınlanır. İş akışı x86_64 için Arch tabanlı, Debian tabanlı ve RPM tabanlı
+dağıtımların paketlerini ve taşınabilir bir tar arşivini üretir. Manuel
+çalıştırma test paketlerini workflow artifact olarak yükler.
 
-- **`test`** — derler, testleri çalıştırır ve sürümlerle commit'e göre
-  adlandırılmış indirilebilir bir çıktı bırakır. Hiçbir şey commit'lenmez,
-  etiketlenmez, yayınlanmaz; yani bir sürüm harcanmadan denenebilir.
-- **`release`** — bunların hepsini yapar, ardından sürüm değişikliklerini
-  commit'ler, `v<bosphorus-cli sürümü>` etiketini atar ve bir GitHub Release
-  yayınlar. O etiket zaten varsa hiç başlamaz, böylece her release taze bir
-  numara alır.
+Sürümler yalnızca ileri gider; iş akışları crate manifestinde kayıtlı mevcut
+sürümden daha düşük bir sürümü reddeder.
 
-Sürümler yalnızca ileri gider; iş akışı bir crate'in mevcut numarasından
-düşük bir değeri reddeder.
+## Linux kurulumu
+
+<badge>Deneysel</badge>
+
+Linux desteği şu anda deneysel durumdadır ve x86_64 sistemleri hedefler.
+Kurulumdan önce aynı trafiği yakalayan başka paket müdahale araçlarını
+geçici olarak durdurun. Bosphorus yalnızca kendisine ait
+`inet bosphorus` nftables tablosunu yönetir; diğer nftables tablolarını veya
+kurallarını temizlemez.
+
+### Paketi indirme
+
+Dağıtımınıza uygun Linux paketini
+[Bosphorus Releases](https://github.com/Dark-Hunter-TR/Bosphorus/releases)
+sayfasından indirin. Bir sürüm yayınlanmadan son dalı denemek için
+[Linux packages iş akışındaki](.github/workflows/linux-packages.yml)
+başarılı çalışmanın artifact çıktısını kullanabilirsiniz.
+
+### Kurulum
+
+**Arch Linux, CachyOS ve EndeavourOS**
+
+```bash
+sudo pacman -U ./bosphorus-*.pkg.tar.zst
+```
+
+**Debian, Ubuntu ve Linux Mint**
+
+```bash
+sudo apt install ./bosphorus_*_amd64.deb
+```
+
+**Fedora ve uyumlu RPM dağıtımları**
+
+```bash
+sudo dnf install ./bosphorus-*.rpm
+```
+
+### Hizmeti başlatma
+
+Paket; çalıştırılabilir dosyayı, systemd birimini, nftables kurallarını ve
+güvenlik duvarı yardımcı aracını yükler. Hizmeti etkinleştirip başlatın:
+
+```bash
+sudo systemctl enable --now bosphorus
+```
+
+Durumu, günlükleri ve sürümü kontrol edin:
+
+```bash
+systemctl status bosphorus
+journalctl -u bosphorus -b
+bosphorus --version
+```
+
+Hizmet, çalışma zamanını başlatmadan önce kendisine ait nftables tablosunu
+yükler ve durdurulduğunda bu tabloyu kaldırır. Bosphorus'a ait olduğunu
+belirten sahiplik işareti bulunmayan mevcut bir tabloyu değiştirmeyi reddeder.
+Kurulum veya kaldırma sırasında güvenlik duvarınızı elle temizlemeyin.
+
+### Durdurma ve kaldırma
+
+Paketi kaldırmadan önce hizmeti durdurup devre dışı bırakın:
+
+```bash
+sudo systemctl disable --now bosphorus
+```
+
+Ardından dağıtımınızın paket yöneticisiyle kaldırın:
+
+```bash
+# Arch Linux, CachyOS, EndeavourOS
+sudo pacman -Rns bosphorus
+
+# Debian, Ubuntu, Linux Mint
+sudo apt remove bosphorus
+
+# Fedora
+sudo dnf remove bosphorus
+```
+
+### Bilinen sınırlamalar
+
+Linux paket yolu ve çalışma zamanı hâlâ doğrulama aşamasındadır. Network
+namespace entegrasyon testleri, güvenlik duvarı geri alma testleri, checksum
+offload ve diğer uç durum kontrolleri tamamlanmamıştır. Bu nedenle Linux
+sürümünü üretime hazır kabul etmeyin. Ayrıntılar için
+[docs/linux-support.md](docs/linux-support.md) dosyasına bakın.
 
 ## Komut satırı kullanımı
 
