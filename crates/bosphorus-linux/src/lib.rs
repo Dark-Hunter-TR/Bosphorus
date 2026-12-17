@@ -1,8 +1,7 @@
 //! Linux platform integration for Bosphorus.
 //!
-//! Network identity, route-change monitoring, and the initial NFQUEUE
-//! original-packet verdict backend live here. Raw batch reinjection and
-//! checksum repair remain explicit follow-up work.
+//! Network identity, route-change monitoring, NFQUEUE verdict handling,
+//! marked raw packet reinjection, and IPv4/IPv6 TCP/UDP checksum repair.
 
 #[cfg(target_os = "linux")]
 pub mod checksum;
