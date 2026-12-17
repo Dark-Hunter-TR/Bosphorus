@@ -54,8 +54,13 @@ pub enum ChecksumWhich {
 }
 
 pub trait PacketSink: Send {
-    /// Inject one packet; `meta` decides direction (and, for inbound, the
-    /// interface). Pass a `meta` obtained from a `recv` to reinject verbatim.
+    /// Forward the captured original, optionally replacing its bytes.
+    ///
+    /// This operation resolves the original capture exactly once. A queued
+    /// backend must send one ACCEPT verdict with the replacement payload. If
+    /// the backend cannot determine whether that verdict was committed, it
+    /// must fail the capture session and return an error; the engine will not
+    /// blindly retry with a second verdict.
     fn inject(&mut self, packet: &[u8], meta: &CaptureMeta) -> Result<(), CoreError>;
     /// Explicitly discard a captured packet.
     ///
@@ -63,7 +68,11 @@ pub trait PacketSink: Send {
     /// queued backends must issue an explicit kernel verdict, and non-queued
     /// backends must explicitly document their discard semantics.
     fn drop_packet(&mut self, meta: &CaptureMeta) -> Result<(), CoreError>;
-    /// Inject a batch in order (fake packets, fragments …).
+    /// Inject generated packets in order (fake packets, fragments …).
+    ///
+    /// This does not resolve the original capture. The backend must use a
+    /// separate reinjection path for batch items that cannot be represented by
+    /// the single original-packet verdict.
     fn inject_batch(&mut self, batch: &SendBatch) -> Result<(), CoreError>;
     /// Recompute checksums in-place over a mutated packet and refresh the
     /// checksum-valid bits in `meta` (so a following `inject` is correct).
