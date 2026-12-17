@@ -1,0 +1,21 @@
+[package]
+name = "bosphorus-linux-cli"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bosphorus Linux NFQUEUE runtime"
+publish = false
+
+[[bin]]
+name = "bosphorus"
+path = "src/main.rs"
+
+[dependencies]
+bosphorus-core = { path = "../bosphorus-core" }
+bosphorus-linux = { path = "../bosphorus-linux" }
+anyhow = { workspace = true }
+ctrlc = "3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
