@@ -9,19 +9,29 @@ pub fn recalculate(
     meta: &mut CaptureMeta,
     which: ChecksumWhich,
 ) -> Result<(), CoreError> {
-    let view = PacketView::parse(packet)
-        .map_err(|e| CoreError::Sink(format!("cannot parse packet for checksum repair: {e}")))?;
-    if view.is_ipv6() != meta.ipv6 {
+    // Copy all parsed metadata out before mutating the packet. PacketView
+    // borrows the input slice, so keeping it alive would prevent checksum writes.
+    let (ipv6, tcp, udp, protocol, l4_start) = {
+        let view = PacketView::parse(packet)
+            .map_err(|e| CoreError::Sink(format!("cannot parse packet for checksum repair: {e}")))?;
+        (
+            view.is_ipv6(),
+            view.is_tcp(),
+            view.is_udp(),
+            view.protocol(),
+            view.l4_header_range().start,
+        )
+    };
+    if ipv6 != meta.ipv6 {
         return Err(CoreError::Sink(
             "packet IP version does not match capture metadata".into(),
         ));
     }
 
-    let l4_start = view.l4_header_range().start;
-    validate_packet_length(packet, view.is_ipv6())?;
+    validate_packet_length(packet, ipv6)?;
 
     if matches!(which, ChecksumWhich::Ip | ChecksumWhich::IpAndL4) {
-        if !view.is_ipv6() {
+        if !ipv6 {
             let header_len = (packet[0] as usize & 0x0f) * 4;
             packet[10] = 0;
             packet[11] = 0;
@@ -32,27 +42,27 @@ pub fn recalculate(
     }
 
     if matches!(which, ChecksumWhich::L4 | ChecksumWhich::IpAndL4) {
-        reject_fragmented_packet(packet, view.is_ipv6(), l4_start)?;
-        if !view.is_tcp() && !view.is_udp() {
+        reject_fragmented_packet(packet, ipv6, l4_start)?;
+        if !tcp && !udp {
             return Err(CoreError::Sink(
                 "Linux checksum repair supports TCP and UDP packets only".into(),
             ));
         }
 
         let l4_len = packet.len() - l4_start;
-        if l4_len > u16::MAX as usize && !view.is_ipv6() {
+        if l4_len > u16::MAX as usize && !ipv6 {
             return Err(CoreError::Sink(
                 "IPv4 transport segment is too large".into(),
             ));
         }
 
-        let checksum_offset = if view.is_tcp() { 16 } else { 6 };
+        let checksum_offset = if tcp { 16 } else { 6 };
         let checksum_at = l4_start + checksum_offset;
         if checksum_at + 2 > packet.len() {
             return Err(CoreError::Sink("truncated transport checksum field".into()));
         }
 
-        if view.is_udp() {
+        if udp {
             let udp_len = u16::from_be_bytes([packet[l4_start + 4], packet[l4_start + 5]]) as usize;
             if udp_len != l4_len {
                 return Err(CoreError::Sink(
@@ -63,29 +73,29 @@ pub fn recalculate(
 
         packet[checksum_at] = 0;
         packet[checksum_at + 1] = 0;
-        let mut pseudo = Vec::with_capacity(if view.is_ipv6() {
+        let mut pseudo = Vec::with_capacity(if ipv6 {
             40 + l4_len
         } else {
             12 + l4_len
         });
-        if view.is_ipv6() {
+        if ipv6 {
             pseudo.extend_from_slice(&packet[8..40]);
             pseudo.extend_from_slice(&(l4_len as u32).to_be_bytes());
-            pseudo.extend_from_slice(&[0, 0, 0, view.protocol()]);
+            pseudo.extend_from_slice(&[0, 0, 0, protocol]);
         } else {
             pseudo.extend_from_slice(&packet[12..20]);
-            pseudo.extend_from_slice(&[0, view.protocol()]);
+            pseudo.extend_from_slice(&[0, protocol]);
             pseudo.extend_from_slice(&(l4_len as u16).to_be_bytes());
         }
         pseudo.extend_from_slice(&packet[l4_start..]);
         let mut value = internet_checksum(&pseudo);
         // A computed UDP checksum of zero is transmitted as all ones.
-        if view.is_udp() && value == 0 {
+        if udp && value == 0 {
             value = 0xffff;
         }
         packet[checksum_at..checksum_at + 2].copy_from_slice(&value.to_be_bytes());
 
-        if view.is_tcp() {
+        if tcp {
             meta.tcp_checksum_valid = true;
         } else {
             meta.udp_checksum_valid = true;
