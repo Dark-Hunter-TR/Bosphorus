@@ -198,7 +198,7 @@ impl Discovery {
 
             let ids_ok = pt.tried.iter().all(|id| live.contains(id))
                 && pt.scores.iter().all(|s| live.contains(&s.strategy.id()))
-                && pt.active.map_or(true, |id| live.contains(&id));
+                && pt.active.is_none_or(|id| live.contains(&id));
 
             if ids_ok {
                 if let Some(restored) = sanitize_restored_target(pt, &self.generator) {
