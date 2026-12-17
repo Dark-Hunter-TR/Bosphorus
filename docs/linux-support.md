@@ -11,9 +11,12 @@ run their tests on Linux. The Linux crate currently provides:
 - A polling route watcher that detects identity changes without depending on
   NetworkManager or systemd-networkd.
 
-**The Linux packet engine is not implemented yet.** The current production CLI,
-service host, and packet-capture backend remain Windows-specific. A green
-Linux core workflow is not evidence that NFQUEUE interception works.
+**The Linux packet engine is only partially implemented.** An initial NFQUEUE
+source/sink now opens a queue, receives packets, tracks queue-scoped packet IDs,
+and commits original-packet ACCEPT/DROP verdicts. It is not wired into a Linux
+CLI or service. Raw batch reinjection and checksum repair deliberately return
+explicit errors, so this is not yet a usable DPI-bypass runtime. A green Linux
+crate build is not evidence of end-to-end interception.
 
 ## Backend design
 
@@ -47,11 +50,10 @@ the core to blindly issue a second verdict. If batch reinjection fails before
 the original packet has been resolved, the core explicitly discards the
 original before returning the error.
 
-The backend's inject implementation must still define a strict, atomic
-verdict contract: a failed operation must not leave the core guessing whether
-the original packet was already accepted. A backend with ambiguous verdict
-state must close its queue/socket and let the kernel apply the configured
-queue-loss policy rather than retrying a possibly committed packet ID.
+The initial Linux backend stores each received message until its matching
+sink operation consumes it. If verdict transmission returns an error, it marks
+the session poisoned and refuses retries because the kernel may already have
+committed the packet ID. This behavior still needs failure-injection tests.
 
 RawAddr is an opaque backend-owned enum. WinDivert carries its serialized
 80-byte address, while NFQUEUE carries its queue number and packet ID as
@@ -82,10 +84,10 @@ if startup fails or the process exits unexpectedly.
 
 1. Define and test a backend token with explicit packet identity, queue number,
    hook, address family, and ingress/egress interface metadata.
-2. Implement an NFQUEUE source with bounded receive buffers, queue configuration,
-   fail-open/fail-closed policy, and deterministic shutdown.
-3. Implement an atomic original-packet verdict path for ACCEPT, DROP, and
-   replacement payloads.
+2. Harden and test the initial NFQUEUE source: bounded receive buffers, queue
+   configuration, fail-open/fail-closed policy, and deterministic shutdown.
+3. Validate the original-packet verdict path for ACCEPT, DROP, and replacement
+   payloads under send errors and queue shutdown.
 4. Implement separate reinjection for generated batch packets, including
    packet marks to prevent recapture.
 5. Implement checksum repair and validate offload behavior for IPv4 and IPv6.
