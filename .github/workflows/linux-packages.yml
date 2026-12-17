@@ -5,6 +5,8 @@ on:
     tags:
       - "linux-v*"
   workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: write
