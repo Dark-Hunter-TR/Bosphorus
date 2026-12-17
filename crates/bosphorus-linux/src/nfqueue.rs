@@ -146,6 +146,24 @@ impl PacketSource for NfQueueSource {
                         ));
                     }
 
+                    let meta = match capture_meta(queue_num, packet_id, &message) {
+                        Some(meta) => meta,
+                        None => {
+                            let mut message = message;
+                            message.set_verdict(Verdict::Drop);
+                            if let Err(error) = session.queue.verdict(message) {
+                                session.poisoned = true;
+                                return Err(CoreError::Source(format!(
+                                    "unsupported packet drop verdict is ambiguous: {error}"
+                                )));
+                            }
+                            return Err(CoreError::Source(
+                                "NFQUEUE packet has an unsupported protocol or hook; packet dropped"
+                                    .into(),
+                            ));
+                        }
+                    };
+
                     let payload = message.get_payload();
                     if payload.len() > buf.len() {
                         let packet_len = payload.len();
@@ -165,7 +183,6 @@ impl PacketSource for NfQueueSource {
 
                     let len = payload.len();
                     buf[..len].copy_from_slice(payload);
-                    let meta = capture_meta(queue_num, packet_id, &message);
                     session.pending.insert(token, message);
 
                     return Ok(Captured {
@@ -326,7 +343,7 @@ impl PacketSink for NfQueueSink {
     }
 }
 
-fn capture_meta(queue_num: u16, packet_id: u32, message: &Message) -> CaptureMeta {
+fn capture_meta(queue_num: u16, packet_id: u32, message: &Message) -> Option<CaptureMeta> {
     capture_meta_from_fields(
         queue_num,
         packet_id,
@@ -340,15 +357,19 @@ fn capture_meta_from_fields(
     packet_id: u32,
     hw_protocol: u16,
     hook: u8,
-) -> CaptureMeta {
-    let outbound = matches!(hook, NF_INET_LOCAL_OUT | NF_INET_POST_ROUTING);
+) -> Option<CaptureMeta> {
+    let outbound = match hook {
+        NF_INET_PRE_ROUTING | NF_INET_LOCAL_IN | NF_INET_FORWARD => false,
+        NF_INET_LOCAL_OUT | NF_INET_POST_ROUTING => true,
+        _ => return None,
+    };
     let ipv6 = match hw_protocol {
         ETH_P_IP => false,
         ETH_P_IPV6 => true,
-        _ => false,
+        _ => return None,
     };
 
-    CaptureMeta {
+    Some(CaptureMeta {
         outbound,
         ipv6,
         raw: RawAddr::Nfqueue {
@@ -356,7 +377,7 @@ fn capture_meta_from_fields(
             packet_id,
         },
         ..CaptureMeta::default()
-    }
+    })
 }
 
 #[cfg(test)]
@@ -373,7 +394,8 @@ mod tests {
 
     #[test]
     fn capture_metadata_preserves_queue_scoped_identity() {
-        let meta = capture_meta_from_fields(200, 0xfeed_beef, ETH_P_IPV6, NF_INET_LOCAL_OUT);
+        let meta = capture_meta_from_fields(200, 0xfeed_beef, ETH_P_IPV6, NF_INET_LOCAL_OUT)
+            .expect("known IPv6 egress packet");
         assert!(meta.outbound);
         assert!(meta.ipv6);
         assert_eq!(
@@ -386,11 +408,18 @@ mod tests {
     }
 
     #[test]
-    fn ingress_and_unknown_hooks_are_not_marked_outbound() {
-        for hook in [NF_INET_PRE_ROUTING, NF_INET_LOCAL_IN, NF_INET_FORWARD, 255] {
-            let meta = capture_meta_from_fields(200, 7, ETH_P_IP, hook);
+    fn known_ingress_hooks_are_not_marked_outbound() {
+        for hook in [NF_INET_PRE_ROUTING, NF_INET_LOCAL_IN, NF_INET_FORWARD] {
+            let meta = capture_meta_from_fields(200, 7, ETH_P_IP, hook)
+                .expect("known IPv4 ingress packet");
             assert!(!meta.outbound);
             assert!(!meta.ipv6);
         }
+    }
+
+    #[test]
+    fn unknown_hooks_and_non_ip_protocols_are_rejected() {
+        assert!(capture_meta_from_fields(200, 7, ETH_P_IP, 255).is_none());
+        assert!(capture_meta_from_fields(200, 7, 0x0806, NF_INET_PRE_ROUTING).is_none());
     }
 }
