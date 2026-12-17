@@ -2434,10 +2434,15 @@ mod tests {
         };
         let engine = Engine::new(EvasionConfig::default());
 
-        let error = engine.run_main(&mut src, &mut sink, &StopFlag::new()).unwrap_err();
+        let error = engine
+            .run_main(&mut src, &mut sink, &StopFlag::new())
+            .unwrap_err();
 
         assert!(matches!(error, CoreError::Sink(_)));
-        assert_eq!(sink.drops, 0, "inject failure must not trigger a second verdict");
+        assert_eq!(
+            sink.drops, 0,
+            "inject failure must not trigger a second verdict"
+        );
         assert!(sink.injected.is_empty());
     }
 
