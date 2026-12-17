@@ -29,6 +29,28 @@ packet path, firewall rollback, checksum/offload edge cases, and clean
 installation/removal have not yet passed network-namespace integration tests.
 Do not treat this as production-ready DPI-bypass software.
 
+## Installing packages
+
+Linux release tags use the `linux-vX.Y.Z` form. The release workflow publishes
+an x86_64 `.deb`, `.rpm`, Arch `.pkg.tar.zst`, and portable `.tar.gz`,
+together with SHA-256 checksums.
+
+- Arch, CachyOS, EndeavourOS: download the matching `.pkg.tar.zst` and install
+  it with `sudo pacman -U ./bosphorus-*.pkg.tar.zst`.
+- Debian, Ubuntu, Linux Mint: `sudo apt install ./bosphorus_*_amd64.deb`.
+- Fedora and compatible RPM distributions: `sudo dnf install ./bosphorus-*.rpm`.
+- Other distributions: extract the tarball and install the files under
+  `usr/` into the matching system paths.
+
+After installing, enable the service with
+`sudo systemctl enable --now bosphorus`. The unit installs its dedicated
+nftables table before starting the NFQUEUE runtime and removes only that
+Bosphorus-owned table when the service stops. Check
+`systemctl status bosphorus` and `journalctl -u bosphorus` for diagnostics.
+
+The Arch package source is in `packaging/arch/PKGBUILD`; it is not yet
+published to the AUR. Release artifacts are x86_64-only for now.
+
 ## Backend design
 
 The implementation decision and dependency evaluation are recorded in
