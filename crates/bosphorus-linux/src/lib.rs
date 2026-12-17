@@ -14,4 +14,7 @@ pub mod netkey;
 pub mod nfqueue;
 
 #[cfg(target_os = "linux")]
+pub mod raw_send;
+
+#[cfg(target_os = "linux")]
 pub mod netwatch;
