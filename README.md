@@ -2,7 +2,7 @@
 
 [![build](https://github.com/Dark-Hunter-TR/Bosphorus/actions/workflows/build.yml/badge.svg)](https://github.com/Dark-Hunter-TR/Bosphorus/actions/workflows/build.yml)
 
-**A self-learning DPI (Deep Packet Inspection) bypass engine for Windows.**
+**A self-learning DPI (Deep Packet Inspection) bypass engine for Windows, with an experimental Linux runtime.**
 Bosphorus watches your outbound HTTPS connections, automatically works out which
 packet trick defeats the censor on *your* network for *each* site, locks that
 trick in, and remembers it per network — with zero manual tuning.
@@ -33,6 +33,7 @@ trick in, and remembers it per network — with zero manual tuning.
 - [Requirements](#requirements)
 - [Building from source](#building-from-source)
 - [Cutting a build](#cutting-a-build)
+- [Linux installation](#linux-installation)
 - [Command-line usage](#command-line-usage)
 - [Running as a Windows Service](#running-as-a-windows-service)
 - [Files, folders & logs](#files-folders--logs)
@@ -315,48 +316,58 @@ ships with.
 
 ## Project layout
 
-A Cargo workspace of four crates:
+A Cargo workspace of five crates:
 
 | Crate | Role |
 |---|---|
-| `bosphorus-core` | The engine: packet parsing, connection tracking, the strategy model, the grid generator, the discovery scheduler, per-network persistence. Platform-agnostic — no dependency on WinDivert or Windows APIs. |
-| `bosphorus-divert` | A thin, allocation-free safe wrapper around WinDivert 2.2. |
-| `bosphorus-cli` | The Windows `bosphorus` binary. Wires the WinDivert backend into the core engine and provides the Windows Service host and CLI. |
-| `bosphorus-linux` | Linux network identity discovery, route-change monitoring, an initial NFQUEUE source/verdict backend, marked raw IPv4/IPv6 batch sending, and TCP/UDP checksum repair. Not yet wired to a Linux CLI/service or nftables lifecycle; runtime integration tests are pending. |
+| `bosphorus-core` | The shared engine: packet parsing, connection tracking, strategy generation, discovery, and per-network persistence. |
+| `bosphorus-divert` | A thin, allocation-free safe wrapper around WinDivert 2.2 for Windows. |
+| `bosphorus-cli` | The Windows `bosphorus.exe` binary, WinDivert backend, Windows Service host, and CLI. |
+| `bosphorus-linux` | Linux network identity and route monitoring, NFQUEUE packet capture/verdicts, marked raw-packet sending, and checksum repair. |
+| `bosphorus-linux-cli` | The Linux `bosphorus` runtime. Connects NFQUEUE to the shared engine, maintains profiles, watches route changes, and supports systemd. |
 
 ## Requirements
 
-- **Windows x64.**
-- **Administrator rights** for anything that opens the WinDivert driver
-  (`--engine`, `--selftest`, `--passthru`, `--observe`, `service install`).
-  `--check-filters`, `--discovery-demo`, `--mem-bench`, and `service status`
-  need no elevation.
-- **The WinDivert 2.2.2 driver must be able to load.** HVCI/Memory Integrity,
-  Smart App Control, or a WDAC policy can block an unsigned-in-their-eyes
-  driver silently at boot. `service install` checks the driver loads before
-  registering the service, and refuses (or warns, with `--force`) if it
-  can't.
-- **A stable install path.** WinDivert registers its driver from wherever
-  `bosphorus.exe` lives; moving the executable later breaks the service and
-  the driver with it. Keep it somewhere permanent, or use
-  `service install --install-dir`.
-- **Rust (stable, 1.80 or newer)** targeting `x86_64-pc-windows-msvc`, to
-  build from source.
+### Windows
 
+- **Windows x64.**
+- **Administrator rights** for commands that open the WinDivert driver
+  (`--engine`, `--selftest`, `--passthru`, `--observe`, and
+  `service install`). Diagnostic-only commands such as `--check-filters`,
+  `--discovery-demo`, `--mem-bench`, and `service status` do not need
+  elevation.
+- **The WinDivert 2.2.2 driver must be able to load.** HVCI/Memory Integrity,
+  Smart App Control, or a WDAC policy can block a driver they consider
+  unsigned. The service installer checks that the driver loads before
+  registering the service.
+- **A stable install path.** WinDivert registers its driver from the directory
+  containing `bosphorus.exe`; moving the executable later can break the
+  service. Keep it somewhere permanent or use
+  `service install --install-dir`.
+- **Rust stable** targeting `x86_64-pc-windows-msvc` to build from source.
+
+### Linux (experimental)
+
+- **Linux x86_64** with kernel support for Netfilter NFQUEUE (`nfnetlink_queue`)
+  and nftables (`nf_tables`).
+- **systemd, nftables, and the distribution package manager** for the packaged
+  installation path.
+- **Root or the required capabilities** to bind NFQUEUE and use raw sockets
+  (`CAP_NET_ADMIN` and `CAP_NET_RAW`).
+- Linux support is experimental and is not yet considered production-ready.
+  See [Linux support notes](docs/linux-support.md) for current limitations.
 ## Building from source
 
-> **No Windows machine handy?** Every push to `main`, every pull request, and
-> every manual run of the [`build`](../../actions/workflows/build.yml)
-> workflow compiles `bosphorus.exe` on a GitHub-hosted Windows runner and
-> uploads it — with `WinDivert.dll` and `WinDivert64.sys` alongside it — as a
-> downloadable workflow artifact. Open the latest green run's **Summary**
-> page and grab it under **Artifacts**. No local Rust toolchain or WinDivert
-> download required. To build a *specific version*, see
+> **No Windows machine handy?** Pushes to `main`, pull requests, and manual
+> runs of the [build workflow](.github/workflows/build.yml) compile the Windows
+> binary on a GitHub-hosted runner. Download the artifact from the run's
+> **Summary** page. To build a specific version, see
 > [cutting a build](#cutting-a-build).
 
 1. **Get the WinDivert 2.2.2 binaries.** Download the official
-   `WinDivert-2.2.2-A.zip` from the `basil00/WinDivert` v2.2.2 release and
-   unpack it so this path exists:
+   `WinDivert-2.2.2-A.zip` from the
+   [WinDivert v2.2.2 release](https://github.com/basil00/WinDivert/releases/tag/v2.2.2)
+   and unpack it so these files exist:
 
    ```
    assets/WinDivert-2.2.2-A/x64/WinDivert.dll
@@ -364,52 +375,151 @@ A Cargo workspace of four crates:
    assets/WinDivert-2.2.2-A/x64/WinDivert.lib
    ```
 
-   `assets/` is git-ignored. `.cargo/config.toml` already points
-   `WINDIVERT_PATH` at that folder as a path relative to the workspace root;
-   switch it to an absolute path if your Cargo is old enough to mishandle
-   that.
+   `assets/` is git-ignored. `.cargo/config.toml` points
+   `WINDIVERT_PATH` at this directory relative to the workspace root.
 
-2. **Build.**
+2. **Build and test on Windows.**
 
    ```powershell
-   cargo build --release                 # day-to-day optimized build
-   cargo build --profile release-dist    # the shipped artifact: fat LTO, stripped
+   cargo build --release
+   cargo build --profile release-dist
+   cargo test
    ```
 
-3. **Test.**
+### Build the Linux runtime
 
-   ```powershell
-   cargo test                            # unit + integration tests, no elevation needed
-   ```
+On Linux, no WinDivert files are required. Install the stable Rust toolchain,
+then run:
 
+```bash
+cargo fmt --all --check
+cargo test -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --locked
+cargo clippy -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --all-targets --locked -- -D warnings
+cargo build -p bosphorus-linux-cli --features linux-runtime --release --locked
+```
+
+The executable is created at `target/release/bosphorus`. The Linux runtime
+requires nftables rules to send the relevant host traffic to its NFQUEUE; the
+packaged systemd service manages its dedicated Bosphorus ruleset.
 ## Cutting a build
 
-Versions are set by hand, one crate at a time, from the
-[`manual build`](../../actions/workflows/manual-build.yml) workflow — **Run
-workflow**, fill in only the crates that changed, and leave the rest blank.
+Versions are set per crate in the
+[manual build workflow](.github/workflows/manual-build.yml). Select **Run
+workflow**, fill in only the crates that changed, and leave the other fields
+blank.
 
 | Crate | What it is | Bump it when |
 |---|---|---|
-| `bosphorus-core` | The engine: conntrack, discovery, strategies, persistence. | Detection or evasion behaviour changed. |
-| `bosphorus-divert` | The WinDivert wrapper. | The capture/injection layer changed. |
-| `bosphorus-cli` | `bosphorus.exe` itself. **Names the release.** | Anything a user of the binary would notice. |
+| `bosphorus-core` | Shared packet-processing and discovery engine. | Detection, discovery, or evasion behavior changes. |
+| `bosphorus-divert` | Windows WinDivert backend. | The Windows capture/injection layer changes. |
+| `bosphorus-cli` | Windows executable. Names the Windows release. | A user-visible Windows CLI or service change ships. |
+| `bosphorus-linux` | Linux networking and NFQUEUE backend. | Linux packet capture, verdict, route, or reinjection behavior changes. |
+| `bosphorus-linux-cli` | Linux runtime and CLI. | Linux runtime, service, or command behavior changes. |
 
-A blank box means that crate keeps the number it already has, so a fix confined
-to the engine can go out as core `0.2.0` while the binary stays `0.1.0`.
-`bosphorus.exe --version` prints both, so a bug report says which engine is
-inside which build.
+The workflow has separate version inputs for `bosphorus-linux` and
+`bosphorus-linux-cli`. Blank inputs keep the current crate version. In
+`test` mode, it builds Windows and Linux artifacts without committing or
+tagging. In `release` mode, it commits the version changes, tags the Windows
+release using the `bosphorus-cli` version, and attaches both Windows and
+Linux runtime artifacts to the GitHub Release.
 
-**Mode** decides what the run is worth:
+Linux distribution packages are published separately by the
+[Linux packages workflow](.github/workflows/linux-packages.yml) when a
+`linux-vX.Y.Z` tag is pushed. The workflow produces x86_64 packages for
+Arch-based, Debian-based, and RPM-based distributions, plus a portable
+tarball. A manual run uploads test packages as a workflow artifact.
 
-- **`test`** — builds, runs the tests, and leaves a downloadable artifact
-  named after the versions and the commit. Nothing is committed, tagged or
-  published, so a version can be tried out without being spent.
-- **`release`** — does all of that, then commits the bumps, tags
-  `v<bosphorus-cli version>`, and publishes a GitHub Release. It refuses to
-  start if that tag already exists, so a release always gets a fresh number.
+Versions only move forwards; the workflows reject a version lower than the
+one already recorded in its crate manifest.
 
-Versions only ever move forwards; the workflow rejects a number lower than the
-one a crate already carries.
+## Linux installation
+
+<badge>Experimental</badge>
+
+Linux builds are currently experimental. They are available for x86_64 and
+require a kernel with NFQUEUE and nftables support. Before installing,
+temporarily stop other packet-interception tools that may install overlapping
+firewall rules. Bosphorus manages only its own `inet bosphorus` nftables table;
+it does not flush unrelated nftables tables or rules.
+
+### Download a package
+
+Open the [Bosphorus releases](https://github.com/Dark-Hunter-TR/Bosphorus/releases)
+page and download the Linux package matching your distribution. To try the
+latest branch build without a release, open the
+[Linux packages workflow](.github/workflows/linux-packages.yml) and download
+the artifact from a successful run.
+
+### Install
+
+**Arch Linux, CachyOS, and EndeavourOS**
+
+```bash
+sudo pacman -U ./bosphorus-*.pkg.tar.zst
+```
+
+**Debian, Ubuntu, and Linux Mint**
+
+```bash
+sudo apt install ./bosphorus_*_amd64.deb
+```
+
+**Fedora and compatible RPM distributions**
+
+```bash
+sudo dnf install ./bosphorus-*.rpm
+```
+
+### Start the service
+
+The package installs the executable, systemd unit, nftables ruleset, and a
+firewall helper. Enable the service:
+
+```bash
+sudo systemctl enable --now bosphorus
+```
+
+Check its status and logs:
+
+```bash
+systemctl status bosphorus
+journalctl -u bosphorus -b
+bosphorus --version
+```
+
+The service loads its dedicated nftables table before starting the runtime
+and removes that table when it stops. It refuses to replace a table that does
+not carry Bosphorus' ownership marker. Do not manually flush your firewall to
+install or remove Bosphorus.
+
+### Stop or uninstall
+
+Stop and disable the service before removing the package:
+
+```bash
+sudo systemctl disable --now bosphorus
+```
+
+Then remove it with the package manager:
+
+```bash
+# Arch Linux, CachyOS, EndeavourOS
+sudo pacman -Rns bosphorus
+
+# Debian, Ubuntu, Linux Mint
+sudo apt remove bosphorus
+
+# Fedora
+sudo dnf remove bosphorus
+```
+
+### Current limitations
+
+The Linux packet path and packaging are still under validation. Network
+namespace integration tests, firewall rollback tests, and checks for checksum
+offload and other edge cases are not yet complete. Treat this as experimental
+software, not a production-ready replacement for the Windows runtime. See
+[docs/linux-support.md](docs/linux-support.md) for the detailed status.
 
 ## Command-line usage
 
