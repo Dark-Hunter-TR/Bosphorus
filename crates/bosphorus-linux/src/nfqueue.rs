@@ -370,9 +370,7 @@ impl PacketSink for NfQueueSink {
         _meta: &mut CaptureMeta,
         _which: ChecksumWhich,
     ) -> Result<(), CoreError> {
-        Err(CoreError::Sink(
-            "Linux checksum recomputation is not implemented yet".into(),
-        ))
+        crate::checksum::recalculate(packet, meta, which)
     }
 }
 
