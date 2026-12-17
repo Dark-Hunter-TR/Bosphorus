@@ -213,7 +213,8 @@ impl PacketSource for NfQueueSource {
         }
 
         if session.bound {
-            if let Err(error) = session.queue.unbind(session.queue_num) {
+            let queue_num = session.queue_num;
+            if let Err(error) = session.queue.unbind(queue_num) {
                 session.poisoned = true;
                 return Err(CoreError::Source(format!(
                     "unbind NFQUEUE {}: {error}",
