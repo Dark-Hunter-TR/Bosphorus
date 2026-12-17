@@ -326,9 +326,22 @@ impl PacketSink for NfQueueSink {
 }
 
 fn capture_meta(queue_num: u16, packet_id: u32, message: &Message) -> CaptureMeta {
-    let hook = message.get_hook();
+    capture_meta_from_fields(
+        queue_num,
+        packet_id,
+        message.get_hw_protocol(),
+        message.get_hook(),
+    )
+}
+
+fn capture_meta_from_fields(
+    queue_num: u16,
+    packet_id: u32,
+    hw_protocol: u16,
+    hook: u8,
+) -> CaptureMeta {
     let outbound = matches!(hook, NF_INET_LOCAL_OUT | NF_INET_POST_ROUTING);
-    let ipv6 = match message.get_hw_protocol() {
+    let ipv6 = match hw_protocol {
         ETH_P_IP => false,
         ETH_P_IPV6 => true,
         _ => false,
@@ -342,5 +355,41 @@ fn capture_meta(queue_num: u16, packet_id: u32, message: &Message) -> CaptureMet
             packet_id,
         },
         ..CaptureMeta::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_uses_dedicated_queue_and_fail_open() {
+        let config = NfQueueConfig::default();
+        assert_eq!(config.queue_num, 200);
+        assert_eq!(config.max_len, 1024);
+        assert!(config.fail_open);
+    }
+
+    #[test]
+    fn capture_metadata_preserves_queue_scoped_identity() {
+        let meta = capture_meta_from_fields(200, 0xfeed_beef, ETH_P_IPV6, NF_INET_LOCAL_OUT);
+        assert!(meta.outbound);
+        assert!(meta.ipv6);
+        assert_eq!(
+            meta.raw,
+            RawAddr::Nfqueue {
+                queue_num: 200,
+                packet_id: 0xfeed_beef,
+            }
+        );
+    }
+
+    #[test]
+    fn ingress_and_unknown_hooks_are_not_marked_outbound() {
+        for hook in [NF_INET_PRE_ROUTING, NF_INET_LOCAL_IN, NF_INET_FORWARD, 255] {
+            let meta = capture_meta_from_fields(200, 7, ETH_P_IP, hook);
+            assert!(!meta.outbound);
+            assert!(!meta.ipv6);
+        }
     }
 }
