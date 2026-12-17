@@ -136,8 +136,8 @@ and its rollback behavior still need network-namespace failure-injection tests.
 5. [x] Implement basic IPv4/IPv6 TCP/UDP checksum repair; validate offload
    behavior, fragments, and extension-header edge cases.
 6. [x] Add a Linux CLI entry point, periodic engine maintenance, route watching,
-   profile persistence, and a systemd unit template. Automated nftables
-   setup/teardown and rollback remain open.
+   profile persistence, a systemd unit, and an ownership-checked nftables
+   setup/teardown helper. Failure-injection validation remains open.
 7. [x] Add packaging definitions/workflow for Arch, Debian, RPM-based systems,
    and a portable tarball. Release publication is gated on a `linux-v*` tag.
 8. Add network-namespace integration tests covering packet capture,
