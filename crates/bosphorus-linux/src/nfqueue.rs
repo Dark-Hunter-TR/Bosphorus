@@ -72,7 +72,8 @@ impl NfQueuePair {
 
         let mut queue =
             Queue::open().map_err(|e| CoreError::Source(format!("open NFQUEUE socket: {e}")))?;
-        queue.set_nonblocking(true);
+        // Keep ACK-based queue configuration blocking. Switching to
+        // nonblocking before bind/configure can race the kernel's Netlink ACK.
         queue
             .bind(config.queue_num)
             .map_err(|e| CoreError::Source(format!("bind NFQUEUE {}: {e}", config.queue_num)))?;
@@ -89,6 +90,10 @@ impl NfQueuePair {
                 config.queue_num
             )));
         }
+
+        // Only packet receive is nonblocking. Configuration methods above
+        // rely on synchronous Netlink ACKs.
+        queue.set_nonblocking(true);
 
         let shared = Arc::new(Mutex::new(QueueSession {
             queue,
