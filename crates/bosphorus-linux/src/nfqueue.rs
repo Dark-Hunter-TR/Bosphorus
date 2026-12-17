@@ -150,7 +150,7 @@ impl NfQueueShutdown {
 
 impl NfQueueSource {
     pub fn shutdown_handle(&self) -> NfQueueShutdown {
-        NfQueueShutdown { shutdown: Arc::clone(&self.shutdown) }
+        NfQueueShutdown {\n            shutdown: Arc::clone(&self.shutdown),\n        }
     }
 }
 
