@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "linux-v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -78,6 +79,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y rpm
           VERSION="${VERSION#linux-v}"
+          VERSION="${VERSION//-/~}"
           TOP="$PWD/rpmbuild"
           mkdir -p "$TOP/BUILD" "$TOP/BUILDROOT" "$TOP/RPMS" "$TOP/SOURCES" "$TOP/SPECS" "$TOP/SRPMS"
           cat > "$TOP/SPECS/bosphorus.spec" <<EOF
@@ -114,7 +116,8 @@ jobs:
         run: |
           docker run --rm -e VERSION="${VERSION#linux-v}" -v "$PWD/packaging/arch:/pkg" -w /pkg archlinux:latest bash -lc '
             pacman -Syu --noconfirm --needed base-devel rust
-            sed -i "s/^pkgver=.*/pkgver=$VERSION/" PKGBUILD
+            PKGVER="${VERSION//-/_}"
+            sed -i "s/^pkgver=.*/pkgver=$PKGVER/" PKGBUILD
             makepkg --syncdeps --noconfirm --asroot
           '
           cp packaging/arch/*.pkg.tar.zst dist/
@@ -124,11 +127,22 @@ jobs:
           cd dist
           sha256sum * > SHA256SUMS
 
+      - name: Upload test packages
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bosphorus-linux-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Publish GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: Bosphorus ${{ github.ref_name }} (Linux)
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/*
