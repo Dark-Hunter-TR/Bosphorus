@@ -2,24 +2,27 @@
 
 ## Status
 
-The core engine is platform-independent and can be tested on Linux. The current
-CLI and packet-capture integration are Windows-specific; Linux runtime support
-is not available yet.
+The platform-independent core and the Linux network-discovery crate build and
+run their tests on Linux. The Linux crate currently provides:
 
-This document tracks the Linux port without implying that a successful core
-build means packet interception works.
+- IPv4 default-route and connected-subnet discovery.
+- IPv6 default-route and connected-prefix discovery.
+- Interface MTU and DNS discovery, including systemd-resolved upstream DNS.
+- A polling route watcher that detects identity changes without depending on
+  NetworkManager or systemd-networkd.
+
+**The Linux packet engine is not implemented yet.** The current production CLI,
+service host, and packet-capture backend remain Windows-specific. A green
+Linux core workflow is not evidence that NFQUEUE interception works.
 
 ## Backend design
 
-Linux packet interception will use Netfilter Queue (NFQUEUE), configured through
-nftables. The current core source/sink API is not yet sufficient for a correct
-NFQUEUE implementation; the packet lifecycle contract must be extended first.
+Linux packet interception is planned around Netfilter Queue (NFQUEUE),
+configured through nftables. It must preserve the engine's packet semantics:
 
-The implementation must preserve the engine's packet semantics:
-
-- Receive IPv4 and IPv6 packets with direction metadata.
-- Return an explicit verdict for every queued packet, including packets the
-  engine decides to drop.
+- Receive IPv4 and IPv6 packets with direction, hook, and interface metadata.
+- Return exactly one explicit verdict for every queued packet, including
+  packets the engine decides to discard.
 - Accept an unchanged packet or replace the queued packet with the transformed
   original when the engine forwards it.
 - Preserve ordered batch injection. NFQUEUE can replace only the queued packet
@@ -31,50 +34,70 @@ The implementation must preserve the engine's packet semantics:
 - Install and remove only Bosphorus-owned nftables rules. Never flush a user's
   existing ruleset.
 
-### Required core API work
+### Core packet lifecycle
 
-PacketSink now exposes an explicit drop_packet operation, and Engine::run_main
-calls it for both DropOriginal and ForwardBatchOnly. Its default implementation
-is intentionally a no-op for backends such as WinDivert, where not injecting
-already drops the packet. An NFQUEUE backend must override it and issue the
-matching kernel verdict.
+The core now requires every PacketSink implementation to provide
+drop_packet; a silent default is no longer available. Engine::run_main catches
+panics only while processing a packet, not while invoking the sink. This
+prevents a panic after a backend has already committed a verdict from causing
+the core to blindly issue a second verdict. If batch reinjection fails before
+the original packet has been resolved, the core explicitly discards the
+original before returning the error.
 
-The current RawAddr is also a fixed-size WinDivert address blob. Linux packet
-IDs, queue identity, hook, and interface metadata should be represented by a
-backend-neutral capture token rather than encoded into a pretend WinDivert
-address.
+The backend's inject implementation must still define a strict, atomic
+verdict contract: a failed operation must not leave the core guessing whether
+the original packet was already accepted. A backend with ambiguous verdict
+state must close its queue/socket and let the kernel apply the configured
+queue-loss policy rather than retrying a possibly committed packet ID.
 
-Finally, SendBatch can contain multiple generated packets. The NFQUEUE verdict
-can replace the original with one payload, not an arbitrary packet list. The
-Linux backend therefore needs a separately tested reinjection mechanism for
-additional outbound packets, with loop prevention and correct routing. It must
-not silently accept a batch while dropping its generated items.
+RawAddr is now documented as an opaque backend-owned token. Its current
+fixed-size storage is retained for compatibility with the WinDivert backend;
+a future Linux backend must validate and encode its own token fields rather
+than interpret the bytes as a WinDivert address.
+
+### Batch reinjection
+
+SendBatch can contain multiple generated packets. The NFQUEUE verdict can
+replace the original with one payload, not an arbitrary packet list. The Linux
+backend therefore needs a separately tested reinjection mechanism for
+additional outbound packets, with loop prevention, correct routing, and
+IPv4/IPv6 checksum handling. It must not silently accept a batch while
+dropping its generated items.
 
 ## Runtime requirements
 
-The first supported target is Linux x86_64 with a kernel providing
-nfnetlink_queue and nf_tables. Running the packet engine requires root
-or the narrowly scoped capabilities and queue permissions required by the
-chosen deployment model.
+The first intended runtime target is Linux x86_64 with a kernel providing
+nfnetlink_queue and nf_tables. Running packet interception requires root or
+the narrowly scoped capabilities and queue permissions required by the final
+deployment model.
 
-The installer must check for the required kernel features and nftables
-userspace tools before changing firewall state. It must also provide a reliable
-rollback path if startup fails or the process exits unexpectedly.
+The installer must check for required kernel features and nftables userspace
+tools before changing firewall state. It must also provide reliable rollback
+if startup fails or the process exits unexpectedly.
 
-## Porting sequence
+## Remaining implementation work
 
-1. Keep the existing WinDivert implementation Windows-only.
-2. Finalize the backend-neutral capture token and explicit packet-drop contract.
-3. Add Linux network identity discovery using routing and interface data from
-   the system, without collecting public IPs, MAC addresses, or hostnames.
-4. Implement NFQUEUE verdict handling and the separate batch reinjection path.
-5. Add a Linux service lifecycle and idempotent nftables setup/teardown.
-6. Add integration tests in a network namespace with a disposable nftables
-   ruleset, then enable Linux CLI builds and release artifacts.
+1. Define and test a backend token with explicit packet identity, queue number,
+   hook, address family, and ingress/egress interface metadata.
+2. Implement an NFQUEUE source with bounded receive buffers, queue configuration,
+   fail-open/fail-closed policy, and deterministic shutdown.
+3. Implement an atomic original-packet verdict path for ACCEPT, DROP, and
+   replacement payloads.
+4. Implement separate reinjection for generated batch packets, including
+   packet marks to prevent recapture.
+5. Implement checksum repair and validate offload behavior for IPv4 and IPv6.
+6. Add a Linux CLI entry point and a service lifecycle with idempotent nftables
+   setup/teardown.
+7. Add Arch Linux and Debian/Ubuntu packaging only after the Linux binary and
+   service are real.
+8. Add network-namespace integration tests covering packet capture,
+   transformation, all verdict paths, batch reinjection, shutdown, checksum
+   handling, loop prevention, and firewall rollback.
+9. Publish Linux release artifacts only after those integration tests pass.
 
 ## Validation gate
 
-A Linux build is not considered packet-engine support until tests prove capture,
-transformation, every verdict path, multi-packet batch reinjection, shutdown,
-checksum/offload correctness, loop prevention, and firewall rollback in an
-isolated network namespace.
+Linux support must not be advertised as production-ready until tests prove
+capture, transformation, exactly-once verdicts, multi-packet batch reinjection,
+shutdown, checksum/offload correctness, loop prevention, and firewall rollback
+in an isolated network namespace.
