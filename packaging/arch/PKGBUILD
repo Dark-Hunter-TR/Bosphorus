@@ -9,11 +9,12 @@ depends=('glibc' 'nftables' 'systemd')
 optdepends=('linux: NFQUEUE and nftables kernel support')
 if [[ -n "${BOSPHORUS_LOCAL_SRC:-}" ]]; then
   source=()
+  sha256sums=()
 else
   _tagver="${pkgver//_/-}"
   source=("Bosphorus-linux-v${_tagver}.tar.gz::https://github.com/Dark-Hunter-TR/Bosphorus/archive/refs/tags/linux-v${_tagver}.tar.gz")
+  sha256sums=('SKIP')
 fi
-sha256sums=('SKIP')
 
 build() {
   if [[ -n "${BOSPHORUS_LOCAL_SRC:-}" ]]; then
