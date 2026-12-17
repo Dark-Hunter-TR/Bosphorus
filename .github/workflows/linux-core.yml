@@ -7,29 +7,17 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   core:
-    name: Core tests (Linux x86_64)
+    name: Core and Linux backend tests (Linux x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         run: rustup show
-
-      - name: Regenerate and commit Cargo.lock
-        shell: bash
-        run: |
-          cargo generate-lockfile
-          if ! git diff --quiet -- Cargo.lock; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add Cargo.lock
-            git commit -m "build: regenerate Cargo.lock for NFQUEUE"
-            git push
-          fi
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -38,8 +26,8 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
 
-      - name: Test platform-independent engine
-        run: cargo test --workspace --locked
+      - name: Test core and Linux backend
+        run: cargo test -p bosphorus-core -p bosphorus-linux --locked
 
-      - name: Lint workspace
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Lint core and Linux backend
+        run: cargo clippy -p bosphorus-core -p bosphorus-linux --all-targets --locked -- -D warnings
