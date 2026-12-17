@@ -112,7 +112,11 @@ fn subnet4(routes: &[Route4], interface: &str) -> Option<String> {
         .max_by_key(|route| prefix_len4(route.mask))
         .and_then(|route| {
             let prefix = prefix_len4(route.mask)?;
-            Some(format!("{}/{}", network4(route.destination, prefix), prefix))
+            Some(format!(
+                "{}/{}",
+                network4(route.destination, prefix),
+                prefix
+            ))
         })
 }
 
@@ -127,7 +131,13 @@ fn subnet6(routes: &[Route6], interface: &str) -> Option<String> {
                 && route.flags & u32::from(RTF_UP) != 0
         })
         .max_by_key(|route| route.prefix)
-        .map(|route| format!("{}/{}", network6(route.destination, route.prefix), route.prefix))
+        .map(|route| {
+            format!(
+                "{}/{}",
+                network6(route.destination, route.prefix),
+                route.prefix
+            )
+        })
 }
 
 fn parse_proc_routes4(contents: &str) -> Vec<Route4> {
@@ -212,7 +222,11 @@ fn configured_dns() -> Vec<IpAddr> {
     let upstream = fs::read_to_string("/run/systemd/resolve/resolv.conf")
         .map(|s| parse_resolv_conf(&s))
         .unwrap_or_default();
-    if upstream.is_empty() { parsed } else { upstream }
+    if upstream.is_empty() {
+        parsed
+    } else {
+        upstream
+    }
 }
 
 fn parse_resolv_conf(contents: &str) -> Vec<IpAddr> {
@@ -235,12 +249,20 @@ fn parse_resolv_conf(contents: &str) -> Vec<IpAddr> {
 fn prefix_len4(mask: Ipv4Addr) -> Option<u8> {
     let bits = u32::from(mask);
     let prefix = bits.leading_ones() as u8;
-    let expected = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
+    let expected = if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    };
     (bits == expected).then_some(prefix)
 }
 
 fn network4(address: Ipv4Addr, prefix: u8) -> Ipv4Addr {
-    let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
+    let mask = if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    };
     Ipv4Addr::from(u32::from(address) & mask)
 }
 
