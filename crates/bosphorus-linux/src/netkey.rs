@@ -27,7 +27,7 @@ pub fn compute() -> NetworkIdentity {
 fn probe() -> Option<String> {
     let routes = parse_proc_routes(&fs::read_to_string("/proc/net/route").ok()?);
     let route = routes
-        .into_iter()
+        .iter()
         .filter(|r| r.destination.is_unspecified() && r.mask.is_unspecified())
         .min_by_key(|r| r.metric)?;
     let mtu = fs::read_to_string(format!("/sys/class/net/{}/mtu", route.interface))
@@ -41,15 +41,22 @@ fn probe() -> Option<String> {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let prefix = prefix_len(route.mask);
+    let subnet = routes
+        .iter()
+        .filter(|r| {
+            r.interface == route.interface
+                && r.gateway.is_unspecified()
+                && !r.mask.is_unspecified()
+        })
+        .max_by_key(|r| prefix_len(r.mask))
+        .map(|r| {
+            let prefix = prefix_len(r.mask);
+            format!("{}/{}", network(r.destination, prefix), prefix)
+        })
+        .unwrap_or_else(|| "unknown".to_owned());
     Some(format!(
-        "linux-v1;if={};mtu={};gw4={};net4={}/{};dns={}",
-        route.interface,
-        mtu,
-        route.gateway,
-        network(route.destination, prefix),
-        prefix,
-        dns
+        "linux-v1;if={};mtu={};gw4={};net4={};dns={}",
+        route.interface, mtu, route.gateway, subnet, dns
     ))
 }
 
