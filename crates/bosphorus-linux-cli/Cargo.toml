@@ -8,9 +8,14 @@ repository.workspace = true
 description = "Bosphorus Linux NFQUEUE runtime"
 publish = false
 
+[features]
+default = []
+linux-runtime = []
+
 [[bin]]
 name = "bosphorus"
 path = "src/main.rs"
+required-features = ["linux-runtime"]
 
 [dependencies]
 bosphorus-core = { path = "../bosphorus-core" }
