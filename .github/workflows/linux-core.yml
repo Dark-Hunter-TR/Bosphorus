@@ -31,3 +31,6 @@ jobs:
 
       - name: Lint platform-independent engine
         run: cargo clippy -p bosphorus-core --all-targets --locked -- -D warnings
+
+      - name: Lint Linux platform integration
+        run: cargo clippy -p bosphorus-linux --all-targets --locked -- -D warnings
