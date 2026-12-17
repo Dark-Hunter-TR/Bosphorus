@@ -26,5 +26,8 @@ jobs:
       - name: Test platform-independent engine
         run: cargo test -p bosphorus-core --locked
 
+      - name: Test Linux platform integration
+        run: cargo test -p bosphorus-linux --locked
+
       - name: Lint platform-independent engine
         run: cargo clippy -p bosphorus-core --all-targets --locked -- -D warnings
