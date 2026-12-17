@@ -33,11 +33,11 @@ The implementation must preserve the engine's packet semantics:
 
 ### Required core API work
 
-The current PacketSink has no explicit drop operation. Engine::run_main
-handles DropOriginal by simply not calling inject, which drops a WinDivert
-packet but leaves an NFQUEUE packet without a verdict. The sink contract needs
-an explicit operation to discard the captured packet, and the engine must call
-it for both DropOriginal and ForwardBatchOnly.
+PacketSink now exposes an explicit drop_packet operation, and Engine::run_main
+calls it for both DropOriginal and ForwardBatchOnly. Its default implementation
+is intentionally a no-op for backends such as WinDivert, where not injecting
+already drops the packet. An NFQUEUE backend must override it and issue the
+matching kernel verdict.
 
 The current RawAddr is also a fixed-size WinDivert address blob. Linux packet
 IDs, queue identity, hook, and interface metadata should be represented by a
