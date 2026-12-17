@@ -29,14 +29,14 @@ depends = "$auto, nftables, systemd"
 section = "net"
 priority = "optional"
 assets = [
-    ["target/release/bosphorus", "usr/bin/", "755"],
-    ["packaging/linux/bosphorus.service", "lib/systemd/system/", "644"],
+    ["../../target/release/bosphorus", "usr/bin/", "755"],
+    ["../../packaging/linux/bosphorus.service", "lib/systemd/system/", "644"],
     ["packaging/linux/nftables.nft", "usr/share/bosphorus/", "644"],
 ]
 
 [package.metadata.generate-rpm]
 assets = [
-    { source = "target/release/bosphorus", dest = "/usr/bin/bosphorus", mode = "755" },
-    { source = "packaging/linux/bosphorus.service", dest = "/usr/lib/systemd/system/bosphorus.service", mode = "644" },
+    { source = "../../target/release/bosphorus", dest = "/usr/bin/bosphorus", mode = "755" },
+    { source = "../../packaging/linux/bosphorus.service", dest = "/usr/lib/systemd/system/bosphorus.service", mode = "644" },
     { source = "packaging/linux/nftables.nft", dest = "/usr/share/bosphorus/nftables.nft", mode = "644" },
 ]
