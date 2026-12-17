@@ -667,6 +667,7 @@ impl Engine {
                         panic = %msg,
                         "panic while handling packet; dropping packet and continuing"
                     );
+                    sink.drop_packet(&meta)?;
                     stats.panics += 1;
                     stats.dropped += 1;
                 }
