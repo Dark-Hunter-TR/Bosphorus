@@ -334,14 +334,10 @@ fn capture_meta(queue_num: u16, packet_id: u32, message: &Message) -> CaptureMet
         ETH_P_IPV6 => true,
         _ => false,
     };
-    let checksums_ready = message.is_checksum_ready();
 
     CaptureMeta {
         outbound,
         ipv6,
-        ip_checksum_valid: checksums_ready,
-        tcp_checksum_valid: checksums_ready,
-        udp_checksum_valid: checksums_ready,
         raw: RawAddr::Nfqueue {
             queue_num,
             packet_id,
