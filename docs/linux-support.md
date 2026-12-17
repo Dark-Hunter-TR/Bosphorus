@@ -16,16 +16,26 @@ NFQUEUE source/sink with queue-scoped pending packet IDs and ACCEPT/DROP/
 replacement-payload verdicts, a marked raw IPv4/IPv6 sender for generated
 batches, and IPv4/IPv6 TCP/UDP checksum repair. The IPv6 sender currently
 supports outbound TCP/UDP packets without extension headers and lets the kernel
-construct the base IPv6 header. It is not wired into a Linux
-CLI or service, and nftables rules are not installed or managed. Runtime
-behavior, checksum/offload edge cases, failure recovery, and end-to-end
-interception still need network-namespace tests. This is not yet a usable
-DPI-bypass runtime.
+construct the base IPv6 header. A first Linux CLI/runtime now exists in `bosphorus-linux-cli`. It binds the
+NFQUEUE backend, runs the shared engine, periodically ticks discovery, watches
+route changes, persists profiles under the XDG state directory, and handles
+SIGINT/SIGTERM-style Ctrl-C shutdown. A systemd unit template and a dedicated
+nftables ruleset are supplied. The ruleset is deliberately loaded separately
+by the administrator; the service does not rewrite or flush an existing
+firewall configuration.
+
+The runtime and package definitions are still experimental: the end-to-end
+packet path, firewall rollback, checksum/offload edge cases, and clean
+installation/removal have not yet passed network-namespace integration tests.
+Do not treat this as production-ready DPI-bypass software.
 
 ## Backend design
 
 The implementation decision and dependency evaluation are recorded in
-[ADR: Linux NFQUEUE backend](adr-linux-nfqueue.md).
+[ADR: Linux NFQUEUE backend](adr-linux-nfqueue.md). The Linux executable is
+built from `crates/bosphorus-linux-cli`; distribution package sources live in
+`packaging/`, and the release workflow is
+`.github/workflows/linux-packages.yml`.
 
 Linux packet interception is planned around Netfilter Queue (NFQUEUE),
 configured through nftables. It must preserve the engine's packet semantics:
@@ -88,9 +98,12 @@ socket (normally CAP_NET_ADMIN) and lazily requires raw-socket permission
 must use queue-bypass/fail-open policy and exclude the configured fwmark from
 recapture.
 
-The installer must check for required kernel features and nftables userspace
-tools before changing firewall state. It must also provide reliable rollback
-if startup fails or the process exits unexpectedly.
+Before starting the runtime, install nftables and load the supplied dedicated
+ruleset with `sudo nft -f /usr/share/bosphorus/nftables.nft`. It creates only
+the `inet bosphorus` table and does not flush any other table. Remove it with
+`sudo nft delete table inet bosphorus` after stopping the service. The current
+systemd unit does not automatically mutate firewall state; automated,
+transactional setup/rollback remains a validation requirement.
 
 ## Remaining implementation work
 
@@ -101,14 +114,16 @@ if startup fails or the process exits unexpectedly.
 4. [x] Implement separate marked raw-socket reinjection for generated batches.
 5. [x] Implement basic IPv4/IPv6 TCP/UDP checksum repair; validate offload
    behavior, fragments, and extension-header edge cases.
-6. Add a Linux CLI entry point and a service lifecycle with idempotent nftables
-   setup/teardown.
-7. Add Arch Linux and Debian/Ubuntu packaging only after the Linux binary and
-   service are real.
+6. [x] Add a Linux CLI entry point, periodic engine maintenance, route watching,
+   profile persistence, and a systemd unit template. Automated nftables
+   setup/teardown and rollback remain open.
+7. [x] Add packaging definitions/workflow for Arch, Debian, RPM-based systems,
+   and a portable tarball. Release publication is gated on a `linux-v*` tag.
 8. Add network-namespace integration tests covering packet capture,
    transformation, all verdict paths, batch reinjection, shutdown, checksum
    handling, loop prevention, and firewall rollback.
-9. Publish Linux release artifacts only after those integration tests pass.
+9. Validate package install/upgrade/removal and systemd behavior on real
+   Arch, Debian/Ubuntu, and Fedora environments before calling support stable.
 
 ## Validation gate
 
