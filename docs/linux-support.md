@@ -14,7 +14,9 @@ The Linux crate currently provides:
 **The Linux packet engine is partially implemented.** It now has an initial
 NFQUEUE source/sink with queue-scoped pending packet IDs and ACCEPT/DROP/
 replacement-payload verdicts, a marked raw IPv4/IPv6 sender for generated
-batches, and IPv4/IPv6 TCP/UDP checksum repair. It is not wired into a Linux
+batches, and IPv4/IPv6 TCP/UDP checksum repair. The IPv6 sender currently
+supports outbound TCP/UDP packets without extension headers and lets the kernel
+construct the base IPv6 header. It is not wired into a Linux
 CLI or service, and nftables rules are not installed or managed. Runtime
 behavior, checksum/offload edge cases, failure recovery, and end-to-end
 interception still need network-namespace tests. This is not yet a usable
