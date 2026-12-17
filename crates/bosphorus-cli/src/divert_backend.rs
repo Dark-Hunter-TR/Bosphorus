@@ -56,6 +56,11 @@ impl PacketSource for WinDivertSource {
 }
 
 impl PacketSink for WinDivertSink {
+    fn drop_packet(&mut self, _meta: &CaptureMeta) -> Result<(), CoreError> {
+        // WinDivert packets are dropped by not reinjecting them.
+        Ok(())
+    }
+
     fn inject(&mut self, packet: &[u8], meta: &CaptureMeta) -> Result<(), CoreError> {
         let addr = addr_from_meta(meta);
         self.h
