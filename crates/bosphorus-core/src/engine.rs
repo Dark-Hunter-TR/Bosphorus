@@ -1121,6 +1121,9 @@ mod tests {
             self.injected.push(packet.to_vec());
             Ok(())
         }
+        fn drop_packet(&mut self, _meta: &CaptureMeta) -> Result<(), CoreError> {
+            Ok(())
+        }
         fn inject_batch(&mut self, batch: &SendBatch) -> Result<(), CoreError> {
             for it in &batch.items {
                 self.injected.push(it.bytes.clone());
