@@ -638,7 +638,10 @@ impl Engine {
                         sink.inject(captured.data, &meta)?;
                         stats.injected += 1;
                     }
-                    Decision::DropOriginal => stats.dropped += 1,
+                    Decision::DropOriginal => {
+                        sink.drop_packet(&meta)?;
+                        stats.dropped += 1;
+                    }
                     Decision::ForwardBatchThenOriginal => {
                         emit_batch(sink, &mut batch, &mut stats)?;
                         sink.inject(captured.data, &meta)?;
@@ -646,6 +649,7 @@ impl Engine {
                     }
                     Decision::ForwardBatchOnly => {
                         emit_batch(sink, &mut batch, &mut stats)?;
+                        sink.drop_packet(&meta)?;
                         stats.dropped += 1; // original replaced by the batch
                     }
                 }
