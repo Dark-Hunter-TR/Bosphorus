@@ -101,3 +101,14 @@ Linux support must not be advertised as production-ready until tests prove
 capture, transformation, exactly-once verdicts, multi-packet batch reinjection,
 shutdown, checksum/offload correctness, loop prevention, and firewall rollback
 in an isolated network namespace.
+
+
+## Capture token boundary
+
+The core now carries a typed backend token rather than treating every backend's
+metadata as a WinDivert-sized byte array. `RawAddr::WinDivert` contains the
+serialized Windows address; `RawAddr::Nfqueue` contains the queue number and
+kernel packet ID. A backend must reject tokens from another backend. Synthetic
+packets in a generated batch do not own the original NFQUEUE packet ID and must
+be reinjected through a separate raw-packet path; they must never resolve the
+original queued packet's verdict.
