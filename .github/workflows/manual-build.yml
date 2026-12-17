@@ -315,7 +315,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $zip = "bosphorus-v$env:cli_version-windows-x64.zip"
-          Compress-Archive -Path dist/* -DestinationPath $zip
+          Compress-Archive -Path dist/bosphorus.exe,dist/WinDivert.dll,dist/WinDivert64.sys -DestinationPath $zip
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$hash  $zip" | Set-Content -Encoding ascii "$zip.sha256"
 
