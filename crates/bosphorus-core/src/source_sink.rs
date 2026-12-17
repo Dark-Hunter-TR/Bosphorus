@@ -136,7 +136,6 @@ impl SendBatch {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::RawAddr;
