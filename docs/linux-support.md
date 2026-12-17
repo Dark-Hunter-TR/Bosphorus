@@ -50,10 +50,10 @@ the original packet was already accepted. A backend with ambiguous verdict
 state must close its queue/socket and let the kernel apply the configured
 queue-loss policy rather than retrying a possibly committed packet ID.
 
-RawAddr is now documented as an opaque backend-owned token. Its current
-fixed-size storage is retained for compatibility with the WinDivert backend;
-a future Linux backend must validate and encode its own token fields rather
-than interpret the bytes as a WinDivert address.
+RawAddr is an opaque backend-owned enum. WinDivert carries its serialized
+80-byte address, while NFQUEUE carries its queue number and packet ID as
+separate typed fields. Backend implementations must reject tokens owned by a
+different backend.
 
 ### Batch reinjection
 
