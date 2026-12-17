@@ -34,3 +34,10 @@ jobs:
 
       - name: Build Linux runtime
         run: cargo build -p bosphorus-linux-cli --features linux-runtime --release --locked
+
+      - name: Validate firewall packaging assets
+        run: |
+          sh -n packaging/linux/bosphorus-firewall
+          sudo apt-get update
+          sudo apt-get install -y nftables
+          sudo nft -c -f packaging/linux/nftables.nft
