@@ -6,7 +6,9 @@ After=network-online.target nftables.service
 
 [Service]
 Type=simple
+ExecStartPre=/usr/libexec/bosphorus-firewall start
 ExecStart=/usr/bin/bosphorus run
+ExecStopPost=/usr/libexec/bosphorus-firewall stop
 Restart=on-failure
 RestartSec=2
 StateDirectory=bosphorus
