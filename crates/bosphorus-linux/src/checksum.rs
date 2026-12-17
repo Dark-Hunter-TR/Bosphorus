@@ -40,7 +40,9 @@ pub fn recalculate(
 
         let l4_len = packet.len() - l4_start;
         if l4_len > u16::MAX as usize && !view.is_ipv6() {
-            return Err(CoreError::Sink("IPv4 transport segment is too large".into()));
+            return Err(CoreError::Sink(
+                "IPv4 transport segment is too large".into(),
+            ));
         }
 
         let checksum_offset = if view.is_tcp() { 16 } else { 6 };
@@ -60,7 +62,11 @@ pub fn recalculate(
 
         packet[checksum_at] = 0;
         packet[checksum_at + 1] = 0;
-        let mut pseudo = Vec::with_capacity(if view.is_ipv6() { 40 + l4_len } else { 12 + l4_len });
+        let mut pseudo = Vec::with_capacity(if view.is_ipv6() {
+            40 + l4_len
+        } else {
+            12 + l4_len
+        });
         if view.is_ipv6() {
             pseudo.extend_from_slice(&packet[8..40]);
             pseudo.extend_from_slice(&(l4_len as u32).to_be_bytes());
@@ -116,11 +122,7 @@ fn validate_packet_length(packet: &[u8], ipv6: bool) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn reject_fragmented_packet(
-    packet: &[u8],
-    ipv6: bool,
-    l4_start: usize,
-) -> Result<(), CoreError> {
+fn reject_fragmented_packet(packet: &[u8], ipv6: bool, l4_start: usize) -> Result<(), CoreError> {
     if !ipv6 {
         let fragment = u16::from_be_bytes([packet[6], packet[7]]);
         if fragment & 0x3fff != 0 {
@@ -177,10 +179,11 @@ mod tests {
 
     fn ipv4_tcp() -> Vec<u8> {
         let mut p = vec![
-            0x45, 0, 0, 40, 0, 1, 0x40, 0, 64, 6, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2,
-            0x30, 0x39, 0x01, 0xbb, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, 0x10, 0xff, 0xff, 0, 0, 0, 0,
+            0x45, 0, 0, 40, 0, 1, 0x40, 0, 64, 6, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2, 0x30, 0x39, 0x01,
+            0xbb, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, 0x10, 0xff, 0xff, 0, 0, 0, 0,
         ];
-        p[2..4].copy_from_slice(&(p.len() as u16).to_be_bytes());
+        let packet_len = p.len() as u16;
+        p[2..4].copy_from_slice(&packet_len.to_be_bytes());
         p
     }
 
