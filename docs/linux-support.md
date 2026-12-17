@@ -17,6 +17,9 @@ Linux core workflow is not evidence that NFQUEUE interception works.
 
 ## Backend design
 
+The implementation decision and dependency evaluation are recorded in
+[ADR: Linux NFQUEUE backend](adr-linux-nfqueue.md).
+
 Linux packet interception is planned around Netfilter Queue (NFQUEUE),
 configured through nftables. It must preserve the engine's packet semantics:
 
