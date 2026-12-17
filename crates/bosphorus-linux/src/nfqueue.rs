@@ -153,7 +153,7 @@ impl PacketSource for NfQueueSource {
             }
 
             match session.queue.recv() {
-                Ok(message) => {
+                Ok(mut message) => {
                     let queue_num = message.get_queue_num();
                     let packet_id = message.get_packet_id();
                     let token = (queue_num, packet_id);
