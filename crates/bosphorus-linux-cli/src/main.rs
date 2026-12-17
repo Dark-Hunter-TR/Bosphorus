@@ -37,27 +37,27 @@ fn main() -> Result<()> {
     }
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).with_target(true).init();
+    tracing_subscriber::fmt()\n        .with_env_filter(filter)\n        .with_target(true)\n        .init();
 
     if args.first().map(String::as_str) != Some("run") {
         usage();
         anyhow::bail!("missing command: run");
     }
 
-    let queue_num = args.windows(2)
+    let queue_num = args\n        .windows(2)
         .find(|w| w[0] == "--queue")
         .map(|w| w[1].parse::<u16>())
         .transpose()
         .context("invalid --queue value")?
         .unwrap_or(200);
-    let profile_dir = args.windows(2)
+    let profile_dir = args\n        .windows(2)
         .find(|w| w[0] == "--profile-dir")
         .map(|w| PathBuf::from(&w[1]))
         .unwrap_or_else(state_dir);
 
     let identity = bosphorus_linux::netkey::compute();
     let cfg = EvasionConfig {
-        profile: Some(ProfilePaths { dir: profile_dir, net_key: identity.key }),
+        profile: Some(ProfilePaths {\n            dir: profile_dir,\n            net_key: identity.key,\n        }),
         ..Default::default()
     };
     let engine = Arc::new(Engine::with_live_netkey(
@@ -68,7 +68,7 @@ fn main() -> Result<()> {
     let (mut source, mut sink) = NfQueuePair::open(NfQueueConfig {
         queue_num,
         ..Default::default()
-    }).context("opening NFQUEUE; run as root or grant CAP_NET_ADMIN")?;
+    })\n    .context("opening NFQUEUE; run as root or grant CAP_NET_ADMIN")?;
     let shutdown = source.shutdown_handle();
     ctrlc::set_handler(move || shutdown.request()).context("installing Ctrl-C handler")?;
 
@@ -94,7 +94,7 @@ fn main() -> Result<()> {
     let _ = ticker.join();
     shutdown_result.context("shutting down NFQUEUE")?;
     let stats = result.context("Linux packet engine stopped with an error")?;
-    tracing::info!(packets = stats.packets, injected = stats.injected, dropped = stats.dropped, "runtime stopped");
+    tracing::info!(\n        packets = stats.packets,\n        injected = stats.injected,\n        dropped = stats.dropped,\n        "runtime stopped"\n    );
     Ok(())
 }
 
