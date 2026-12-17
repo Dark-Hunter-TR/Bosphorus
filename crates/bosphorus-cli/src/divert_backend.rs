@@ -28,9 +28,7 @@ fn meta_from_addr(a: &Address) -> CaptureMeta {
 fn addr_from_meta(m: &CaptureMeta) -> Result<Address, CoreError> {
     match m.raw {
         RawAddr::WinDivert(bytes) => Ok(Address::from_bytes(bytes)),
-        RawAddr::None => Err(CoreError::Sink(
-            "missing WinDivert capture token".into(),
-        )),
+        RawAddr::None => Err(CoreError::Sink("missing WinDivert capture token".into())),
         RawAddr::Nfqueue { .. } => Err(CoreError::Sink(
             "NFQUEUE capture token passed to WinDivert backend".into(),
         )),
