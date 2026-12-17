@@ -394,9 +394,9 @@ impl PacketSink for NfQueueSink {
 
     fn recalc_checksums(
         &mut self,
-        _packet: &mut [u8],
-        _meta: &mut CaptureMeta,
-        _which: ChecksumWhich,
+        packet: &mut [u8],
+        meta: &mut CaptureMeta,
+        which: ChecksumWhich,
     ) -> Result<(), CoreError> {
         crate::checksum::recalculate(packet, meta, which)
     }
