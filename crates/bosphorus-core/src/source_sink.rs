@@ -57,6 +57,13 @@ pub trait PacketSink: Send {
     /// Inject one packet; `meta` decides direction (and, for inbound, the
     /// interface). Pass a `meta` obtained from a `recv` to reinject verbatim.
     fn inject(&mut self, packet: &[u8], meta: &CaptureMeta) -> Result<(), CoreError>;
+    /// Explicitly discard a captured packet.
+    ///
+    /// Backends where not injecting is itself a drop may keep this default.
+    /// Queued backends such as NFQUEUE must issue the corresponding verdict.
+    fn drop_packet(&mut self, _meta: &CaptureMeta) -> Result<(), CoreError> {
+        Ok(())
+    }
     /// Inject a batch in order (fake packets, fragments …).
     fn inject_batch(&mut self, batch: &SendBatch) -> Result<(), CoreError>;
     /// Recompute checksums in-place over a mutated packet and refresh the
