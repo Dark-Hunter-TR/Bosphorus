@@ -193,11 +193,71 @@ jobs:
             crates/*/Cargo.toml
           if-no-files-found: error
 
+  linux-build:
+    name: Build Linux x86_64
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-edit
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      # Keep Linux artifacts on the exact same crate versions as the Windows
+      # build, without committing or tagging anything from this job.
+      - name: Apply resolved versions
+        env:
+          CORE_VERSION: ${{ needs.build.outputs.core_version }}
+          CLI_VERSION: ${{ needs.build.outputs.cli_version }}
+        run: |
+          set -euo pipefail
+          cargo set-version --package bosphorus-core "$CORE_VERSION"
+          cargo set-version --package bosphorus-cli "$CLI_VERSION"
+          cargo update --workspace
+
+      - name: Validate Linux runtime
+        run: |
+          cargo fmt --all --check
+          cargo test -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --locked
+          cargo clippy -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --all-targets --locked -- -D warnings
+
+      - name: Build Linux runtime
+        run: cargo build -p bosphorus-linux-cli --features linux-runtime --profile release-dist --locked
+
+      - name: Stage Linux artifact
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          install -m755 target/release-dist/bosphorus dist/bosphorus
+          install -m644 packaging/linux/bosphorus.service dist/
+          install -m644 packaging/linux/nftables.nft dist/
+          install -m755 packaging/linux/bosphorus-firewall dist/
+          tar -C dist -czf "bosphorus-v${{ needs.build.outputs.cli_version }}-linux-x86_64.tar.gz" \
+            bosphorus bosphorus.service nftables.nft bosphorus-firewall
+          cd dist
+          sha256sum bosphorus bosphorus.service nftables.nft bosphorus-firewall *.tar.gz > SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bosphorus-${{ inputs.mode }}-v${{ needs.build.outputs.cli_version }}-linux-x86_64-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+
   # Tag/push/release run in a separate job so test builds never receive
   # contents: write (G17).
   release:
     if: inputs.mode == 'release'
-    needs: build
+    needs: [build, linux-build]
     runs-on: windows-latest
     permissions:
       contents: write # commit bumps, tag, and publish the GitHub Release
@@ -218,6 +278,12 @@ jobs:
         with:
           name: bosphorus-release-v${{ env.cli_version }}-core${{ env.core_version }}-${{ github.sha }}
           path: dist
+
+      - name: Download Linux build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: bosphorus-release-v${{ env.cli_version }}-linux-x86_64-${{ github.sha }}
+          path: dist/linux
 
       - name: Commit the version bumps
         shell: pwsh
@@ -267,4 +333,6 @@ jobs:
           files: |
             bosphorus-*-windows-x64.zip
             bosphorus-*-windows-x64.zip.sha256
+            dist/linux/bosphorus-v*-linux-x86_64.tar.gz
+            dist/linux/SHA256SUMS.txt
           generate_release_notes: true
