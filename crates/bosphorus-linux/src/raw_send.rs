@@ -7,7 +7,8 @@ use std::io;
 use std::net::IpAddr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-use bosphorus_core::{CoreError, PacketView};
+use bosphorus_core::packet::PacketView;
+use bosphorus_core::CoreError;
 
 pub struct RawPacketSender {
     ipv4: Option<OwnedFd>,
