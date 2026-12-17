@@ -434,7 +434,7 @@ one already recorded in its crate manifest.
 
 ## Linux installation
 
-<badge>Experimental</badge>
+**Experimental support**
 
 Linux builds are currently experimental. They are available for x86_64 and
 require a kernel with NFQUEUE and nftables support. Before installing,
@@ -681,8 +681,8 @@ Get-ChildItem "$env:ProgramData\Bosphorus\profiles\*.json" | Select Name, LastWr
 
 ## Limitations & out of scope
 
-- **Windows only**, and only TLS-over-TCP on the configured TLS ports (443 and Cloudflare's HTTPS alt ports 2053, 2083, 2087, 2096, 8443 by default). Plain HTTP and TLS on
-  other ports aren't handled by default.
+- **The Windows runtime** handles TLS-over-TCP only on the configured TLS ports (443 and Cloudflare's HTTPS alt ports 2053, 2083, 2087, 2096, and 8443 by default). Plain HTTP and TLS on other ports aren't handled by default.
+- **The Linux runtime is experimental** and currently has a narrower, still-unvalidated packet path. See [Linux support notes](docs/linux-support.md).
 - **QUIC/HTTP-3 is refused, not bypassed.** Bosphorus can push a blocked site
   back onto TCP (see [the QUIC policy](#quic-and-http3)), where it does have a
   strategy — but it has no evasion strategies for QUIC itself, because the name
