@@ -26,6 +26,14 @@ on:
         description: "bosphorus-cli version — names the release (blank = leave unchanged)"
         required: false
         default: ""
+      linux_version:
+        description: "bosphorus-linux version (blank = leave unchanged)"
+        required: false
+        default: ""
+      linux_cli_version:
+        description: "bosphorus-linux-cli version (blank = leave unchanged)"
+        required: false
+        default: ""
       mode:
         description: "test = artifact only; release = commit, tag and publish"
         type: choice
@@ -45,6 +53,8 @@ jobs:
     outputs:
       cli_version: ${{ steps.resolved.outputs.cli_version }}
       core_version: ${{ steps.resolved.outputs.core_version }}
+      linux_version: ${{ steps.resolved.outputs.linux_version }}
+      linux_cli_version: ${{ steps.resolved.outputs.linux_cli_version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -75,6 +85,8 @@ jobs:
           INPUT_CORE_VERSION: ${{ inputs.core_version }}
           INPUT_DIVERT_VERSION: ${{ inputs.divert_version }}
           INPUT_CLI_VERSION: ${{ inputs.cli_version }}
+          INPUT_LINUX_VERSION: ${{ inputs.linux_version }}
+          INPUT_LINUX_CLI_VERSION: ${{ inputs.linux_cli_version }}
         run: |
           $ErrorActionPreference = "Stop"
           $semver = '^\d+\.\d+\.\d+([-+][0-9A-Za-z.\-]+)?$'
@@ -82,6 +94,8 @@ jobs:
             "bosphorus-core"   = $env:INPUT_CORE_VERSION
             "bosphorus-divert" = $env:INPUT_DIVERT_VERSION
             "bosphorus-cli"    = $env:INPUT_CLI_VERSION
+            "bosphorus-linux"   = $env:INPUT_LINUX_VERSION
+            "bosphorus-linux-cli" = $env:INPUT_LINUX_CLI_VERSION
           }
           foreach ($crate in $wanted.Keys) {
             $v = $wanted[$crate].Trim()
@@ -104,7 +118,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $versions = @{}
-          foreach ($crate in "bosphorus-core", "bosphorus-divert", "bosphorus-cli") {
+          foreach ($crate in "bosphorus-core", "bosphorus-divert", "bosphorus-cli", "bosphorus-linux", "bosphorus-linux-cli") {
             $v = (Select-String -Path "crates/$crate/Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
             $versions[$crate] = $v
             Write-Host "$crate $v"
@@ -115,6 +129,8 @@ jobs:
           "core_version=$($versions['bosphorus-core'])" >> $env:GITHUB_ENV
           "cli_version=$($versions['bosphorus-cli'])" >> $env:GITHUB_OUTPUT
           "core_version=$($versions['bosphorus-core'])" >> $env:GITHUB_OUTPUT
+          "linux_version=$($versions['bosphorus-linux'])" >> $env:GITHUB_OUTPUT
+          "linux_cli_version=$($versions['bosphorus-linux-cli'])" >> $env:GITHUB_OUTPUT
 
       # Stop a release before it builds if its tag is already taken, rather
       # than after, when the bumps have been pushed.
@@ -219,10 +235,14 @@ jobs:
         env:
           CORE_VERSION: ${{ needs.build.outputs.core_version }}
           CLI_VERSION: ${{ needs.build.outputs.cli_version }}
+          LINUX_VERSION: ${{ needs.build.outputs.linux_version }}
+          LINUX_CLI_VERSION: ${{ needs.build.outputs.linux_cli_version }}
         run: |
           set -euo pipefail
           cargo set-version --package bosphorus-core "$CORE_VERSION"
           cargo set-version --package bosphorus-cli "$CLI_VERSION"
+          cargo set-version --package bosphorus-linux "$LINUX_VERSION"
+          cargo set-version --package bosphorus-linux-cli "$LINUX_CLI_VERSION"
           cargo update --workspace
 
       - name: Validate Linux runtime
@@ -264,6 +284,8 @@ jobs:
     env:
       cli_version: ${{ needs.build.outputs.cli_version }}
       core_version: ${{ needs.build.outputs.core_version }}
+      linux_version: ${{ needs.build.outputs.linux_version }}
+      linux_cli_version: ${{ needs.build.outputs.linux_cli_version }}
     steps:
       - uses: actions/checkout@v4
 
