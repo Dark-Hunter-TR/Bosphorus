@@ -104,7 +104,7 @@ jobs:
           Packet processing runtime with nftables/NFQUEUE integration.
 
           %install
-          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/lib/systemd/system %{buildroot}/usr/share/bosphorus
+          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/lib/systemd/system %{buildroot}/usr/share/bosphorus %{buildroot}/usr/libexec
           install -m755 "$PWD/target/release/bosphorus" %{buildroot}/usr/bin/bosphorus
           install -m644 "$PWD/packaging/linux/bosphorus.service" %{buildroot}/usr/lib/systemd/system/bosphorus.service
           install -m644 "$PWD/packaging/linux/nftables.nft" %{buildroot}/usr/share/bosphorus/nftables.nft
