@@ -12,7 +12,7 @@ sha256sums=('SKIP')
 
 build() {
   cd "${srcdir}/Bosphorus-linux-v${pkgver}"
-  cargo build --manifest-path crates/bosphorus-linux-cli/Cargo.toml --release --locked
+  cargo build --manifest-path crates/bosphorus-linux-cli/Cargo.toml --features linux-runtime --release --locked
 }
 
 package() {
