@@ -129,15 +129,28 @@ jobs:
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then
             VERSION="0.0.0-test.${GITHUB_RUN_NUMBER}"
           fi
-          docker run --rm -e VERSION="$VERSION" -e GITHUB_REF="$GITHUB_REF" -v "$PWD:/workspace" -v "$PWD/packaging/arch:/pkg" -w /pkg archlinux:latest bash -lc '
-            pacman -Syu --noconfirm --needed base-devel rust
-            PKGVER="${VERSION//-/_}"
-            sed -i "s/^pkgver=.*/pkgver=$PKGVER/" PKGBUILD
-            if [[ "$GITHUB_REF" != refs/tags/* ]]; then
-              export BOSPHORUS_LOCAL_SRC=/workspace
-            fi
-            makepkg --syncdeps --noconfirm --asroot
-          '
+          docker run --rm \
+            -e VERSION="$VERSION" \
+            -e GITHUB_REF="$GITHUB_REF" \
+            -e BUILD_UID="$(id -u)" \
+            -e BUILD_GID="$(id -g)" \
+            -v "$PWD:/workspace" \
+            -v "$PWD/packaging/arch:/pkg" \
+            -w /pkg archlinux:latest bash -lc '
+              pacman -Syu --noconfirm --needed base-devel rust nftables systemd
+              PKGVER="${VERSION//-/_}"
+              sed -i "s/^pkgver=.*/pkgver=$PKGVER/" PKGBUILD
+
+              groupadd --gid "$BUILD_GID" builder
+              useradd --uid "$BUILD_UID" --gid "$BUILD_GID" --create-home --shell /bin/bash builder
+              chown -R builder:builder /pkg
+
+              if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+                runuser -u builder -- env BOSPHORUS_LOCAL_SRC=/workspace makepkg --noconfirm
+              else
+                runuser -u builder -- makepkg --noconfirm
+              fi
+            '
           cp packaging/arch/*.pkg.tar.zst dist/
 
       - name: Generate checksums
