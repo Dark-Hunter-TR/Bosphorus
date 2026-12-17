@@ -70,6 +70,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bosphorus-linux"
+version = "0.1.0"
+dependencies = [
+ "bosphorus-core",
+]
+
+[[package]]
 name = "bosphorus-divert"
 version = "1.2.0"
 dependencies = [
