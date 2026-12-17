@@ -43,11 +43,7 @@ fn probe() -> Option<String> {
         .join(",");
     let subnet = routes
         .iter()
-        .filter(|r| {
-            r.interface == route.interface
-                && r.gateway.is_unspecified()
-                && !r.mask.is_unspecified()
-        })
+        .filter(|r| r.interface == route.interface && r.gateway.is_unspecified() && !r.mask.is_unspecified())
         .max_by_key(|r| prefix_len(r.mask))
         .map(|r| {
             let prefix = prefix_len(r.mask);
@@ -135,9 +131,9 @@ mod tests {
 
     #[test]
     fn parses_default_route_and_ignores_non_default_routes() {
-        let input = "Iface Destination Gateway Flags RefCnt Use Metric Mask\n\
-                     enp3s0 00000000 0101A8C0 0003 0 0 100 00FFFFFF\n\
-                     enp3s0 0001A8C0 00000000 0001 0 0 10 00FFFFFF\n";
+        let input = "Iface Destination Gateway Flags RefCnt Use Metric Mask\\n\\
+                     enp3s0 00000000 0101A8C0 0003 0 0 100 00FFFFFF\\n\\
+                     enp3s0 0001A8C0 00000000 0001 0 0 10 00FFFFFF\\n";
         let routes = parse_proc_routes(input);
         let default = routes
             .iter()
@@ -151,7 +147,7 @@ mod tests {
     #[test]
     fn parses_and_deduplicates_dns_servers() {
         let dns = parse_resolv_conf(
-            "nameserver 1.1.1.1\nnameserver 2001:4860:4860::8888\nnameserver 1.1.1.1\n",
+            "nameserver 1.1.1.1\\nnameserver 2001:4860:4860::8888\\nnameserver 1.1.1.1\\n",
         );
         assert_eq!(dns.len(), 2);
     }
@@ -166,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn fnv_is_stable() {
-        assert_eq!(fnv1a(b"bosphorus"), fnv1a(b"bosphorus"));
+    fn fnv1a_matches_the_64_bit_reference_vector() {
+        assert_eq!(fnv1a(b"bosphorus"), 0x21c8_1270_a2f7_5736);
     }
 }
