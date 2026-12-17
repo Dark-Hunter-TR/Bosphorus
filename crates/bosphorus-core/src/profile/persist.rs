@@ -189,7 +189,7 @@ fn adopt_latest(dir: &Path, net_key: &str) -> Option<ProfileFile> {
             .metadata()
             .and_then(|m| m.modified())
             .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        if best.as_ref().map_or(true, |(t, _)| modified >= *t) {
+        if best.as_ref().is_none_or(|(t, _)| modified >= *t) {
             best = Some((modified, path));
         }
     }
