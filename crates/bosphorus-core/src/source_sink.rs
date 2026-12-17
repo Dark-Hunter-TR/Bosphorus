@@ -3,16 +3,20 @@
 
 use crate::error::CoreError;
 
-/// Opaque backend token carried unchanged from `recv` to the matching verdict.
-/// Its representation is owned by the capture backend; the core never reads it.
-/// Backends must validate their own token format before using it.
-#[derive(Clone, Copy)]
-pub struct RawAddr(pub [u8; 80]);
-
-impl Default for RawAddr {
-    fn default() -> Self {
-        RawAddr([0u8; 80])
-    }
+/// Opaque capture token carried from `recv` to the matching verdict.
+///
+/// The variants keep backend-specific metadata out of the engine while making
+/// it impossible to mistake an NFQUEUE packet ID for a WinDivert address.
+/// Generated batch packets must not reuse the original capture token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RawAddr {
+    /// No backend token (used by pure engine tests and synthetic packets).
+    #[default]
+    None,
+    /// Serialized `WINDIVERT_ADDRESS` owned by the WinDivert backend.
+    WinDivert([u8; 80]),
+    /// NFQUEUE packet identity. Packet IDs are scoped to their queue number.
+    Nfqueue { queue_num: u16, packet_id: u32 },
 }
 
 /// Direction + checksum-validity + the opaque backend address for one packet.
