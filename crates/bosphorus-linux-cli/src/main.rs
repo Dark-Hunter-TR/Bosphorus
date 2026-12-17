@@ -35,6 +35,10 @@ fn main() -> Result<()> {
         println!("bosphorus {VERSION} (core {})", bosphorus_core::VERSION);
         return Ok(());
     }
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).with_target(true).init();
+
     if args.first().map(String::as_str) != Some("run") {
         usage();
         anyhow::bail!("missing command: run");
