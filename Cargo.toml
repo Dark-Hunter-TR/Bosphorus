@@ -5,6 +5,7 @@ members = [
     "crates/bosphorus-divert",
     "crates/bosphorus-cli",
     "crates/bosphorus-linux",
+    "crates/bosphorus-linux-cli",
 ]
 
 # Deliberately no shared `version` here: each crate carries its own, so a core
