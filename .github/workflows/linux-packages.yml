@@ -1,0 +1,127 @@
+name: Linux packages
+
+on:
+  push:
+    tags:
+      - "linux-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  packages:
+    name: Build Linux distribution packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Validate Linux runtime
+        run: |
+          cargo fmt --all --check
+          cargo test -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --locked
+          cargo clippy -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --all-targets --locked -- -D warnings
+
+      - name: Build Linux runtime
+        run: cargo build -p bosphorus-linux-cli --release --locked
+
+      - name: Prepare portable archive
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          VERSION="${VERSION#linux-v}"
+          mkdir -p dist/bosphorus-${VERSION}/usr/bin dist/bosphorus-${VERSION}/usr/lib/systemd/system dist/bosphorus-${VERSION}/usr/share/bosphorus
+          install -m755 target/release/bosphorus dist/bosphorus-${VERSION}/usr/bin/bosphorus
+          install -m644 packaging/linux/bosphorus.service dist/bosphorus-${VERSION}/usr/lib/systemd/system/
+          install -m644 packaging/linux/nftables.nft dist/bosphorus-${VERSION}/usr/share/bosphorus/
+          install -m644 LICENSE dist/bosphorus-${VERSION}/
+          install -m644 docs/linux-support.md dist/bosphorus-${VERSION}/
+          tar -C dist -czf dist/bosphorus-${VERSION}-linux-x86_64.tar.gz bosphorus-${VERSION}
+
+      - name: Build Debian package
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          VERSION="${VERSION#linux-v}"
+          ROOT="$PWD/deb-root"
+          mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/bin" "$ROOT/usr/lib/systemd/system" "$ROOT/usr/share/bosphorus"
+          install -m755 target/release/bosphorus "$ROOT/usr/bin/bosphorus"
+          install -m644 packaging/linux/bosphorus.service "$ROOT/usr/lib/systemd/system/"
+          install -m644 packaging/linux/nftables.nft "$ROOT/usr/share/bosphorus/"
+          cat > "$ROOT/DEBIAN/control" <<EOF
+          Package: bosphorus
+          Version: ${VERSION}
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Depends: libc6, nftables, systemd
+          Maintainer: Dark-Hunter-TR
+          Description: Linux NFQUEUE runtime for Bosphorus
+           Packet processing runtime with nftables/NFQUEUE integration.
+          EOF
+          dpkg-deb --root-owner-group --build "$ROOT" "dist/bosphorus_${VERSION}_amd64.deb"
+
+      - name: Build RPM package
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          VERSION="${VERSION#linux-v}"
+          TOP="$PWD/rpmbuild"
+          mkdir -p "$TOP/BUILD" "$TOP/BUILDROOT" "$TOP/RPMS" "$TOP/SOURCES" "$TOP/SPECS" "$TOP/SRPMS"
+          cat > "$TOP/SPECS/bosphorus.spec" <<EOF
+          Name: bosphorus
+          Version: ${VERSION}
+          Release: 1
+          Summary: Linux NFQUEUE runtime for Bosphorus
+          License: Apache-2.0
+          Requires: glibc, nftables, systemd
+          BuildArch: x86_64
+
+          %description
+          Packet processing runtime with nftables/NFQUEUE integration.
+
+          %install
+          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/lib/systemd/system %{buildroot}/usr/share/bosphorus
+          install -m755 "$PWD/target/release/bosphorus" %{buildroot}/usr/bin/bosphorus
+          install -m644 "$PWD/packaging/linux/bosphorus.service" %{buildroot}/usr/lib/systemd/system/bosphorus.service
+          install -m644 "$PWD/packaging/linux/nftables.nft" %{buildroot}/usr/share/bosphorus/nftables.nft
+
+          %files
+          /usr/bin/bosphorus
+          /usr/lib/systemd/system/bosphorus.service
+          /usr/share/bosphorus/nftables.nft
+          EOF
+          rpmbuild --define "_topdir $TOP" -bb "$TOP/SPECS/bosphorus.spec"
+          cp "$TOP"/RPMS/x86_64/*.rpm dist/
+
+      - name: Build Arch package
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          docker run --rm -e VERSION="${VERSION#linux-v}" -v "$PWD/packaging/arch:/pkg" -w /pkg archlinux:latest bash -lc '
+            pacman -Syu --noconfirm --needed base-devel rust
+            makepkg --syncdeps --noconfirm --asroot
+          '
+          cp packaging/arch/*.pkg.tar.zst dist/
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Bosphorus ${{ github.ref_name }} (Linux)
+          generate_release_notes: true
+          files: |
+            dist/*
