@@ -1,5 +1,5 @@
-//! The seam between the engine and the network. A backend (WinDivert today,
-//! nfqueue conceivable later) implements [`PacketSource`] + [`PacketSink`].
+//! The seam between the engine and the network. Platform backends such as
+//! WinDivert and Linux NFQUEUE implement [`PacketSource`] + [`PacketSink`].
 
 use crate::error::CoreError;
 
