@@ -1,0 +1,30 @@
+name: linux-core
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  core:
+    name: Core tests (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Test platform-independent engine
+        run: cargo test -p bosphorus-core --locked
+
+      - name: Lint platform-independent engine
+        run: cargo clippy -p bosphorus-core --all-targets --locked -- -D warnings
