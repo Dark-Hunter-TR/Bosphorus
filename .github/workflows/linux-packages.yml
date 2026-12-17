@@ -46,7 +46,6 @@ jobs:
           install -m755 target/release/bosphorus dist/bosphorus-${VERSION}/usr/bin/bosphorus
           install -m644 packaging/linux/bosphorus.service dist/bosphorus-${VERSION}/usr/lib/systemd/system/
           install -m644 packaging/linux/nftables.nft dist/bosphorus-${VERSION}/usr/share/bosphorus/
-          mkdir -p dist/bosphorus-${VERSION}/usr/libexec
           install -m755 packaging/linux/bosphorus-firewall dist/bosphorus-${VERSION}/usr/libexec/bosphorus-firewall
           install -m644 LICENSE dist/bosphorus-${VERSION}/
           install -m644 docs/linux-support.md dist/bosphorus-${VERSION}/
@@ -156,7 +155,7 @@ jobs:
       - name: Generate checksums
         run: |
           cd dist
-          sha256sum * > SHA256SUMS
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 
       - name: Upload test packages
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
