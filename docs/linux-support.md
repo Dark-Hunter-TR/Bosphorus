@@ -31,9 +31,13 @@ Do not treat this as production-ready DPI-bypass software.
 
 ## Installing packages
 
-Linux release tags use the `linux-vX.Y.Z` form. The release workflow publishes
-an x86_64 `.deb`, `.rpm`, Arch `.pkg.tar.zst`, and portable `.tar.gz`,
-together with SHA-256 checksums.
+Linux release tags use the `linux-vX.Y.Z` form. Pre-release tags such as
+`linux-v1.2.0-alpha.1` are automatically marked as GitHub pre-releases and do
+not replace the latest stable release. The workflow publishes an x86_64
+`.deb`, `.rpm`, Arch `.pkg.tar.zst`, and portable `.tar.gz`, together with
+SHA-256 checksums. To test a branch without publishing any Release, run the
+`Linux packages` workflow manually from the Actions tab; it uploads the same
+package set as a 14-day workflow artifact instead.
 
 - Arch, CachyOS, EndeavourOS: download the matching `.pkg.tar.zst` and install
   it with `sudo pacman -U ./bosphorus-*.pkg.tar.zst`.
@@ -49,7 +53,8 @@ Bosphorus-owned table when the service stops. Check
 `systemctl status bosphorus` and `journalctl -u bosphorus` for diagnostics.
 
 The Arch package source is in `packaging/arch/PKGBUILD`; it is not yet
-published to the AUR. Release artifacts are x86_64-only for now.
+published to the AUR. Release artifacts are x86_64-only for now. Alpha
+version suffixes are translated to package-manager-compatible version forms.
 
 ## Backend design
 
