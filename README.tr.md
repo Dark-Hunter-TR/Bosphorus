@@ -2,7 +2,7 @@
 
 [![build](https://github.com/Dark-Hunter-TR/Bosphorus/actions/workflows/build.yml/badge.svg)](https://github.com/Dark-Hunter-TR/Bosphorus/actions/workflows/build.yml)
 
-**Windows için kendi kendine öğrenen bir DPI (Derin Paket İncelemesi) atlatma motoru.**
+**Windows için kendi kendine öğrenen bir DPI (Derin Paket İncelemesi) atlatma motoru; deneysel Linux çalışma zamanı da sunar.**
 Bosphorus, giden HTTPS bağlantılarınızı izler, *sizin* ağınızda *her* site için
 sansürü yenen paket hilesini otomatik olarak bulur, o hileyi kilitler ve ağ
 bazında hatırlar — elle hiçbir ayar yapmadan.
@@ -439,7 +439,7 @@ sürümden daha düşük bir sürümü reddeder.
 
 ## Linux kurulumu
 
-<badge>Deneysel</badge>
+**Deneysel destek**
 
 Linux desteği şu anda deneysel durumdadır ve x86_64 sistemleri hedefler.
 Kurulumdan önce aynı trafiği yakalayan başka paket müdahale araçlarını
@@ -688,13 +688,13 @@ Get-ChildItem "$env:ProgramData\Bosphorus\profiles\*.json" | Select Name, LastWr
   bilerek öyle tutulur.
 - **Uzun süreli kullanım için sınırlı bellek.** Boşta duran hedefler
   tahliye edilir, sabit bir üst sınır aynı anda kaç tanesinin izlendiğini
-  sınırlar, ve periyodik bir özet günlerce süren bir çalışmada ayak izini
+  sınırlar ve periyodik bir özet günlerce süren bir çalışmada ayak izini
   izlemenizi sağlar.
 
 ## Sınırlamalar ve kapsam dışı
 
-- **Yalnızca Windows**, ve yalnızca yapılandırılmış TLS portlarında (varsayılan olarak 443 ve Cloudflare'un HTTPS alt portları 2053, 2083, 2087, 2096, 8443) TLS-üzeri-TCP. Düz HTTP ve
-  varsayılan olarak diğer portlardaki TLS işlenmez.
+- **Windows çalışma zamanı**, yalnızca yapılandırılmış TLS portlarında (varsayılan olarak 443 ve Cloudflare'ın HTTPS alternatif portları 2053, 2083, 2087, 2096 ve 8443) TCP üzerinden TLS trafiğini işler. Düz HTTP ve diğer portlardaki TLS varsayılan olarak işlenmez.
+- **Linux çalışma zamanı deneysel durumdadır** ve henüz doğrulanmamış, daha sınırlı bir paket işleme yoluna sahiptir. Ayrıntılar için [Linux destek notlarına](docs/linux-support.md) bakın.
 - **QUIC/HTTP-3 atlatılmaz, reddedilir.** Bosphorus engelli bir siteyi TCP'ye
   geri düşürebilir ([QUIC politikası](#quic-ve-http3)) — orada bir stratejisi
   vardır — ama QUIC'in kendisi için bir atlatma stratejisi yoktur, çünkü QUIC
@@ -703,7 +703,7 @@ Get-ChildItem "$env:ProgramData\Bosphorus\profiles\*.json" | Select Name, LastWr
 - **DNS** yönlendirmesi henüz uygulanmadı; DNS bazlı engelleme yalnızca
   gözlemlenebilir, düzeltilmez.
 - **IP katmanı parçalama** değerlendirildi ve bilinçli olarak rafa
-  kaldırıldı (fazla karadelik riski, Windows'ta doğrulanmadı).
+  kaldırıldı (karadelik riski yüksek ve desteklenen platformlarda henüz doğrulanmadı).
 - **Domain fronting** kapsam dışıdır — yalnızca paket manipülasyonunun tek
   başına sağlayamayacağı istemci uygulama iş birliği gerektirir.
 - **Şifreli Client Hello (ECH)** bağlantıları okunabilir bir site adı
