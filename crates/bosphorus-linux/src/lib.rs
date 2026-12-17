@@ -5,6 +5,9 @@
 //! checksum repair remain explicit follow-up work.
 
 #[cfg(target_os = "linux")]
+pub mod checksum;
+
+#[cfg(target_os = "linux")]
 pub mod netkey;
 
 #[cfg(target_os = "linux")]
