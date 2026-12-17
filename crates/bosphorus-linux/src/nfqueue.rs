@@ -162,40 +162,38 @@ impl PacketSource for NfQueueSource {
                     let meta = match capture_meta(queue_num, packet_id, &message) {
                         Some(meta) => meta,
                         None => {
-                            let mut message = message;
-                            message.set_verdict(Verdict::Drop);
+                            // Rules should target only supported hooks and IP
+                            // families. If a broader rule catches something
+                            // else, pass it through unchanged rather than
+                            // disrupting unrelated traffic.
+                            message.set_verdict(Verdict::Accept);
                             if let Err(error) = session.queue.verdict(message) {
                                 session.poisoned = true;
                                 return Err(CoreError::Source(format!(
-                                    "unsupported packet drop verdict is ambiguous: {error}"
+                                    "unsupported packet pass-through verdict is ambiguous: {error}"
                                 )));
                             }
-                            return Err(CoreError::Source(
-                                "NFQUEUE packet has an unsupported protocol or hook; packet dropped"
-                                    .into(),
-                            ));
+                            continue;
                         }
                     };
 
-                    let payload = message.get_payload();
-                    if payload.len() > buf.len() {
-                        let packet_len = payload.len();
-                        let mut message = message;
-                        message.set_verdict(Verdict::Drop);
+                    let payload_len = message.get_payload().len();
+                    let original_len = message.get_original_len();
+                    if original_len != payload_len || payload_len > buf.len() {
+                        // NFQUEUE copy range is finite. Never feed a truncated
+                        // packet to the engine or reinject a partial payload.
+                        message.set_verdict(Verdict::Accept);
                         if let Err(error) = session.queue.verdict(message) {
                             session.poisoned = true;
                             return Err(CoreError::Source(format!(
-                                "oversized packet drop verdict is ambiguous: {error}"
+                                "truncated packet pass-through verdict is ambiguous: {error}"
                             )));
                         }
-                        return Err(CoreError::Source(format!(
-                            "queued packet length {packet_len} exceeds capture buffer {}",
-                            buf.len()
-                        )));
+                        continue;
                     }
 
-                    let len = payload.len();
-                    buf[..len].copy_from_slice(payload);
+                    let len = payload_len;
+                    buf[..len].copy_from_slice(message.get_payload());
                     session.pending.insert(token, message);
 
                     return Ok(Captured {
