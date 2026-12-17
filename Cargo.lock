@@ -83,7 +83,7 @@ name = "bosphorus-linux"
 version = "0.1.0"
 dependencies = [
  "bosphorus-core",
- "nfq-updated",
+ "nfq",
 ]
 
 [[package]]
@@ -246,13 +246,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
-name = "nfq-updated"
+name = "nfq"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5eb9c59b2563daf4d6b38520cee60f086a2e1da1d29e73c00ef714f69d29d5a5"
+checksum = "b36d0d229b49eb06057d61a09d7bcba023e31920530ddd00031d6ce6d256ccfe"
 dependencies = [
  "bytes",
  "libc",
+ "rustix",
  "zerocopy",
 ]
 
