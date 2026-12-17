@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use bosphorus_core::{Engine, EvasionConfig, ProfilePaths};
+use bosphorus_core::{Engine, EvasionConfig, PacketSource, ProfilePaths};
 use bosphorus_linux::netwatch::NetWatch;
 use bosphorus_linux::nfqueue::{NfQueueConfig, NfQueuePair};
 
