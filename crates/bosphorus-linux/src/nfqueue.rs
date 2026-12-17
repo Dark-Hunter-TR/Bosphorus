@@ -14,7 +14,7 @@ use std::time::Duration;
 use bosphorus_core::{
     CaptureMeta, Captured, ChecksumWhich, CoreError, PacketSink, PacketSource, RawAddr, SendBatch,
 };
-use nfq_updated::{Message, Queue, Verdict};
+use nfq::{Message, Queue, Verdict};
 
 const NF_INET_PRE_ROUTING: u8 = 0;
 const NF_INET_LOCAL_IN: u8 = 1;
