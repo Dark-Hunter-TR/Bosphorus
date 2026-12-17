@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use bosphorus_core::{Engine, EvasionConfig, ProfilePaths};
-use bosphorus_linux::nfqueue::{NfQueueConfig, NfQueuePair};
 use bosphorus_linux::netwatch::NetWatch;
+use bosphorus_linux::nfqueue::{NfQueueConfig, NfQueuePair};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
