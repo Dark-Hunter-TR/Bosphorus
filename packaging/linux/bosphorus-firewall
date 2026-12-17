@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+
+TABLE="inet bosphorus"
+RULESET="/usr/share/bosphorus/nftables.nft"
+OWNER_COMMENT='comment "managed-by-bosphorus"'
+
+owned_table() {
+    nft list table $TABLE 2>/dev/null | grep -Fq "$OWNER_COMMENT"
+}
+
+case "${1:-}" in
+    start)
+        command -v nft >/dev/null 2>&1 || {
+            echo "nftables is required (install the nftables package)" >&2
+            exit 1
+        }
+        if nft list table $TABLE >/dev/null 2>&1; then
+            if owned_table; then
+                nft delete table $TABLE
+            else
+                echo "Refusing to replace an existing, non-Bosphorus $TABLE table" >&2
+                exit 1
+            fi
+        fi
+        nft -f "$RULESET"
+        ;;
+    stop)
+        if nft list table $TABLE >/dev/null 2>&1 && owned_table; then
+            nft delete table $TABLE
+        fi
+        ;;
+    *)
+        echo "Usage: $0 start|stop" >&2
+        exit 2
+        ;;
+esac

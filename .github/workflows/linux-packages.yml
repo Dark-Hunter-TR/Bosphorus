@@ -1,0 +1,178 @@
+name: Linux packages
+
+on:
+  push:
+    tags:
+      - "linux-v*"
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+
+jobs:
+  packages:
+    name: Build Linux distribution packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Validate Linux runtime
+        run: |
+          cargo fmt --all --check
+          cargo test -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --locked
+          cargo clippy -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --all-targets --locked -- -D warnings
+
+      - name: Build Linux runtime
+        run: cargo build -p bosphorus-linux-cli --features linux-runtime --release --locked
+
+      - name: Prepare portable archive
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          VERSION="${VERSION#linux-v}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            VERSION="0.0.0-test.${GITHUB_RUN_NUMBER}"
+          fi
+          mkdir -p dist/bosphorus-${VERSION}/usr/bin dist/bosphorus-${VERSION}/usr/lib/systemd/system dist/bosphorus-${VERSION}/usr/share/bosphorus dist/bosphorus-${VERSION}/usr/libexec
+          install -m755 target/release/bosphorus dist/bosphorus-${VERSION}/usr/bin/bosphorus
+          install -m644 packaging/linux/bosphorus.service dist/bosphorus-${VERSION}/usr/lib/systemd/system/
+          install -m644 packaging/linux/nftables.nft dist/bosphorus-${VERSION}/usr/share/bosphorus/
+          install -m755 packaging/linux/bosphorus-firewall dist/bosphorus-${VERSION}/usr/libexec/bosphorus-firewall
+          install -m644 LICENSE dist/bosphorus-${VERSION}/
+          install -m644 docs/linux-support.md dist/bosphorus-${VERSION}/
+          tar -C dist -czf dist/bosphorus-${VERSION}-linux-x86_64.tar.gz bosphorus-${VERSION}
+
+      - name: Build Debian package
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          VERSION="${VERSION#linux-v}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            VERSION="0.0.0-test.${GITHUB_RUN_NUMBER}"
+          fi
+          ROOT="$PWD/deb-root"
+          mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/bin" "$ROOT/usr/lib/systemd/system" "$ROOT/usr/share/bosphorus"
+          install -m755 target/release/bosphorus "$ROOT/usr/bin/bosphorus"
+          install -m644 packaging/linux/bosphorus.service "$ROOT/usr/lib/systemd/system/"
+          install -m644 packaging/linux/nftables.nft "$ROOT/usr/share/bosphorus/"
+          mkdir -p "$ROOT/usr/libexec"
+          install -m755 packaging/linux/bosphorus-firewall "$ROOT/usr/libexec/bosphorus-firewall"
+          cat > "$ROOT/DEBIAN/control" <<EOF
+          Package: bosphorus
+          Version: ${VERSION}
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Depends: libc6, nftables, systemd
+          Maintainer: Dark-Hunter-TR
+          Description: Linux NFQUEUE runtime for Bosphorus
+           Packet processing runtime with nftables/NFQUEUE integration.
+          EOF
+          dpkg-deb --root-owner-group --build "$ROOT" "dist/bosphorus_${VERSION}_amd64.deb"
+
+      - name: Build RPM package
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          VERSION="${VERSION#linux-v}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            VERSION="0.0.0-test.${GITHUB_RUN_NUMBER}"
+          fi
+          VERSION="$(printf '%s' "$VERSION" | sed 's/-/~/g')"
+          TOP="$PWD/rpmbuild"
+          mkdir -p "$TOP/BUILD" "$TOP/BUILDROOT" "$TOP/RPMS" "$TOP/SOURCES" "$TOP/SPECS" "$TOP/SRPMS"
+          cat > "$TOP/SPECS/bosphorus.spec" <<EOF
+          Name: bosphorus
+          Version: ${VERSION}
+          Release: 1
+          Summary: Linux NFQUEUE runtime for Bosphorus
+          License: Apache-2.0
+          Requires: glibc, nftables, systemd
+          BuildArch: x86_64
+
+          %description
+          Packet processing runtime with nftables/NFQUEUE integration.
+
+          %install
+          mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/lib/systemd/system %{buildroot}/usr/share/bosphorus %{buildroot}/usr/libexec
+          install -m755 "$PWD/target/release/bosphorus" %{buildroot}/usr/bin/bosphorus
+          install -m644 "$PWD/packaging/linux/bosphorus.service" %{buildroot}/usr/lib/systemd/system/bosphorus.service
+          install -m644 "$PWD/packaging/linux/nftables.nft" %{buildroot}/usr/share/bosphorus/nftables.nft
+          install -m755 "$PWD/packaging/linux/bosphorus-firewall" %{buildroot}/usr/libexec/bosphorus-firewall
+
+          %files
+          /usr/bin/bosphorus
+          /usr/lib/systemd/system/bosphorus.service
+          /usr/share/bosphorus/nftables.nft
+          /usr/libexec/bosphorus-firewall
+          EOF
+          rpmbuild --define "_topdir $TOP" -bb "$TOP/SPECS/bosphorus.spec"
+          cp "$TOP"/RPMS/x86_64/*.rpm dist/
+
+      - name: Build Arch package
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          VERSION="${VERSION#linux-v}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            VERSION="0.0.0-test.${GITHUB_RUN_NUMBER}"
+          fi
+          docker run --rm \
+            -e VERSION="$VERSION" \
+            -e GITHUB_REF="$GITHUB_REF" \
+            -e BUILD_UID="$(id -u)" \
+            -e BUILD_GID="$(id -g)" \
+            -v "$PWD:/workspace" \
+            -v "$PWD/packaging/arch:/pkg" \
+            -w /pkg archlinux:latest bash -lc '
+              pacman -Syu --noconfirm --needed base-devel rust nftables systemd
+              PKGVER="${VERSION//-/_}"
+              sed -i "s/^pkgver=.*/pkgver=$PKGVER/" PKGBUILD
+
+              groupadd --gid "$BUILD_GID" builder
+              useradd --uid "$BUILD_UID" --gid "$BUILD_GID" --create-home --shell /bin/bash builder
+              chown -R builder:builder /pkg
+
+              if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+                runuser -u builder -- env BOSPHORUS_LOCAL_SRC=/workspace makepkg --noconfirm
+              else
+                runuser -u builder -- makepkg --noconfirm
+              fi
+            '
+          cp packaging/arch/*.pkg.tar.zst dist/
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+
+      - name: Upload test packages
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bosphorus-linux-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Bosphorus ${{ github.ref_name }} (Linux)
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            dist/*

@@ -1,0 +1,43 @@
+name: linux-core
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Core and Linux backend tests (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Test core and Linux backend
+        run: cargo test -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --locked
+
+      - name: Lint core and Linux backend
+        run: cargo clippy -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --all-targets --locked -- -D warnings
+
+      - name: Build Linux runtime
+        run: cargo build -p bosphorus-linux-cli --features linux-runtime --release --locked
+
+      - name: Validate firewall packaging assets
+        run: |
+          sh -n packaging/linux/bosphorus-firewall
+          sudo apt-get update
+          sudo apt-get install -y nftables
+          sudo nft -c -f packaging/linux/nftables.nft

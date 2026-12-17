@@ -1,0 +1,19 @@
+# Bosphorus owns only this dedicated table. Existing nftables tables/rules
+# are left untouched. Load with: sudo nft -f /usr/share/bosphorus/nftables.nft
+# Remove with: sudo nft delete table inet bosphorus
+table inet bosphorus {
+    comment "managed-by-bosphorus"
+    chain input {
+        type filter hook input priority mangle; policy accept;
+        iifname "lo" accept
+        meta mark != 0x40000000 tcp sport { 443, 2053, 2083, 2087, 2096, 8443 } queue num 200 bypass
+        meta mark != 0x40000000 udp sport 443 queue num 200 bypass
+    }
+
+    chain output {
+        type filter hook output priority mangle; policy accept;
+        oifname "lo" accept
+        meta mark != 0x40000000 tcp dport { 443, 2053, 2083, 2087, 2096, 8443 } queue num 200 bypass
+        meta mark != 0x40000000 udp dport 443 queue num 200 bypass
+    }
+}

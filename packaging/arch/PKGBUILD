@@ -1,0 +1,40 @@
+pkgname=bosphorus
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Linux NFQUEUE runtime for Bosphorus"
+arch=('x86_64')
+url="https://github.com/Dark-Hunter-TR/Bosphorus"
+license=('Apache-2.0')
+depends=('glibc' 'nftables' 'systemd')
+optdepends=('linux: NFQUEUE and nftables kernel support')
+if [[ -n "${BOSPHORUS_LOCAL_SRC:-}" ]]; then
+  source=()
+  sha256sums=()
+else
+  _tagver="${pkgver//_/-}"
+  source=("Bosphorus-linux-v${_tagver}.tar.gz::https://github.com/Dark-Hunter-TR/Bosphorus/archive/refs/tags/linux-v${_tagver}.tar.gz")
+  sha256sums=('SKIP')
+fi
+
+build() {
+  if [[ -n "${BOSPHORUS_LOCAL_SRC:-}" ]]; then
+    cd "$BOSPHORUS_LOCAL_SRC"
+  else
+    cd "${srcdir}/Bosphorus-linux-v${_tagver}"
+  fi
+  cargo build --manifest-path crates/bosphorus-linux-cli/Cargo.toml --features linux-runtime --release --locked
+}
+
+package() {
+  if [[ -n "${BOSPHORUS_LOCAL_SRC:-}" ]]; then
+    cd "$BOSPHORUS_LOCAL_SRC"
+  else
+    cd "${srcdir}/Bosphorus-linux-v${_tagver}"
+  fi
+  install -Dm755 target/release/bosphorus "${pkgdir}/usr/bin/bosphorus"
+  install -Dm644 packaging/linux/bosphorus.service "${pkgdir}/usr/lib/systemd/system/bosphorus.service"
+  install -Dm644 packaging/linux/nftables.nft "${pkgdir}/usr/share/bosphorus/nftables.nft"
+  install -Dm755 packaging/linux/bosphorus-firewall "${pkgdir}/usr/libexec/bosphorus-firewall"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/bosphorus/LICENSE"
+  install -Dm644 docs/linux-support.md "${pkgdir}/usr/share/doc/bosphorus/linux-support.md"
+}

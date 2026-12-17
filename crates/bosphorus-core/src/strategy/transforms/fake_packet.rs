@@ -110,7 +110,7 @@ pub fn build_fake(
             .ok_or(CoreError::Parse("fake: TtlLimited needs a ttl policy"))?;
         let policy = match (policy, discovered_ttl) {
             (TtlPolicy::AutoHeuristic { .. }, Some(measured))
-                if measured >= 2 && hops_to_server.map_or(true, |srv| measured < srv) =>
+                if measured >= 2 && hops_to_server.is_none_or(|srv| measured < srv) =>
             {
                 TtlPolicy::Discovered(measured)
             }

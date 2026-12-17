@@ -630,41 +630,56 @@ impl Engine {
 
             let mut meta = captured.meta;
             let mut batch = SendBatch::new();
-            let step = panic::catch_unwind(AssertUnwindSafe(|| {
-                let decision = self.process(captured.data, &mut meta, &mut batch);
 
-                match decision {
-                    Decision::ForwardOriginal => {
-                        sink.inject(captured.data, &meta)?;
-                        stats.injected += 1;
-                    }
-                    Decision::DropOriginal => stats.dropped += 1,
-                    Decision::ForwardBatchThenOriginal => {
-                        emit_batch(sink, &mut batch, &mut stats)?;
-                        sink.inject(captured.data, &meta)?;
-                        stats.injected += 1;
-                    }
-                    Decision::ForwardBatchOnly => {
-                        emit_batch(sink, &mut batch, &mut stats)?;
-                        stats.dropped += 1; // original replaced by the batch
-                    }
-                }
-                Ok(())
-            }));
-
-            match step {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => return Err(e),
+            // Catch only engine processing. A panic from a sink operation may
+            // happen after the backend has committed a verdict; treating it as
+            // an uncommitted packet and issuing another verdict can double-free
+            // an NFQUEUE packet ID or send a duplicate WinDivert packet.
+            let decision = match panic::catch_unwind(AssertUnwindSafe(|| {
+                self.process(captured.data, &mut meta, &mut batch)
+            })) {
+                Ok(decision) => decision,
                 Err(payload) => {
                     let msg = panic_message(&payload);
                     tracing::error!(
                         target: "bosphorus::engine",
                         packet = stats.packets,
                         panic = %msg,
-                        "panic while handling packet; dropping packet and continuing"
+                        "panic while processing packet; issuing one discard verdict"
                     );
+                    sink.drop_packet(&meta)?;
                     stats.panics += 1;
                     stats.dropped += 1;
+                    continue;
+                }
+            };
+
+            match decision {
+                Decision::ForwardOriginal => {
+                    sink.inject(captured.data, &meta)?;
+                    stats.injected += 1;
+                }
+                Decision::DropOriginal => {
+                    sink.drop_packet(&meta)?;
+                    stats.dropped += 1;
+                }
+                Decision::ForwardBatchThenOriginal => {
+                    if let Err(error) = emit_batch(sink, &mut batch, &mut stats) {
+                        // The original verdict has not yet been sent. Resolve
+                        // it before returning the batch reinjection failure.
+                        sink.drop_packet(&meta)?;
+                        return Err(error);
+                    }
+                    sink.inject(captured.data, &meta)?;
+                    stats.injected += 1;
+                }
+                Decision::ForwardBatchOnly => {
+                    if let Err(error) = emit_batch(sink, &mut batch, &mut stats) {
+                        sink.drop_packet(&meta)?;
+                        return Err(error);
+                    }
+                    sink.drop_packet(&meta)?;
+                    stats.dropped += 1; // original replaced by the batch
                 }
             }
         }
@@ -1104,6 +1119,9 @@ mod tests {
     impl PacketSink for RecSink {
         fn inject(&mut self, packet: &[u8], _meta: &CaptureMeta) -> Result<(), CoreError> {
             self.injected.push(packet.to_vec());
+            Ok(())
+        }
+        fn drop_packet(&mut self, _meta: &CaptureMeta) -> Result<(), CoreError> {
             Ok(())
         }
         fn inject_batch(&mut self, batch: &SendBatch) -> Result<(), CoreError> {
@@ -2369,19 +2387,24 @@ mod tests {
     }
 
     #[test]
-    fn run_main_isolates_packet_panics_and_continues() {
+    fn run_main_does_not_issue_a_second_verdict_after_sink_failure() {
         use std::cell::Cell;
 
-        struct PanicOnceSink {
-            panicked: Cell<bool>,
+        struct FailingSink {
+            failed: Cell<bool>,
+            drops: usize,
             injected: Vec<Vec<u8>>,
         }
-        impl PacketSink for PanicOnceSink {
+        impl PacketSink for FailingSink {
             fn inject(&mut self, packet: &[u8], _meta: &CaptureMeta) -> Result<(), CoreError> {
-                if !self.panicked.replace(true) {
-                    panic!("boom");
+                if !self.failed.replace(true) {
+                    return Err(CoreError::Sink("injected failure".into()));
                 }
                 self.injected.push(packet.to_vec());
+                Ok(())
+            }
+            fn drop_packet(&mut self, _meta: &CaptureMeta) -> Result<(), CoreError> {
+                self.drops += 1;
                 Ok(())
             }
             fn inject_batch(&mut self, batch: &SendBatch) -> Result<(), CoreError> {
@@ -2404,21 +2427,23 @@ mod tests {
             packets: vec![(vec![1, 2, 3], true), (vec![4, 5, 6], true)],
             idx: 0,
         };
-        let mut sink = PanicOnceSink {
-            panicked: Cell::new(false),
+        let mut sink = FailingSink {
+            failed: Cell::new(false),
+            drops: 0,
             injected: Vec::new(),
         };
         let engine = Engine::new(EvasionConfig::default());
 
-        let stats = engine
+        let error = engine
             .run_main(&mut src, &mut sink, &StopFlag::new())
-            .unwrap();
+            .unwrap_err();
 
-        assert_eq!(stats.packets, 2);
-        assert_eq!(stats.panics, 1);
-        assert_eq!(stats.dropped, 1);
-        assert_eq!(stats.injected, 1);
-        assert_eq!(sink.injected, vec![vec![4, 5, 6]]);
+        assert!(matches!(error, CoreError::Sink(_)));
+        assert_eq!(
+            sink.drops, 0,
+            "inject failure must not trigger a second verdict"
+        );
+        assert!(sink.injected.is_empty());
     }
 
     #[test]
