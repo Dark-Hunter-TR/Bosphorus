@@ -70,8 +70,8 @@ impl NfQueuePair {
             ));
         }
 
-        let mut queue = Queue::open()
-            .map_err(|e| CoreError::Source(format!("open NFQUEUE socket: {e}")))?;
+        let mut queue =
+            Queue::open().map_err(|e| CoreError::Source(format!("open NFQUEUE socket: {e}")))?;
         queue.set_nonblocking(true);
         queue
             .bind(config.queue_num)
@@ -234,10 +234,7 @@ pub struct NfQueueSink {
 }
 
 impl NfQueueSink {
-    fn take_pending(
-        session: &mut QueueSession,
-        meta: &CaptureMeta,
-    ) -> Result<Message, CoreError> {
+    fn take_pending(session: &mut QueueSession, meta: &CaptureMeta) -> Result<Message, CoreError> {
         let (queue_num, packet_id) = match meta.raw {
             RawAddr::Nfqueue {
                 queue_num,
@@ -260,7 +257,9 @@ impl NfQueueSink {
         session
             .pending
             .remove(&(queue_num, packet_id))
-            .ok_or_else(|| CoreError::Sink("NFQUEUE packet token is stale or already resolved".into()))
+            .ok_or_else(|| {
+                CoreError::Sink("NFQUEUE packet token is stale or already resolved".into())
+            })
     }
 
     fn commit(session: &mut QueueSession, message: Message) -> Result<(), CoreError> {
