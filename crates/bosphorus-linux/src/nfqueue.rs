@@ -134,6 +134,26 @@ pub struct NfQueueSource {
     shutdown: Arc<AtomicBool>,
 }
 
+/// Cloneable signal used by a process signal handler to wake the receive loop.
+#[derive(Clone)]
+pub struct NfQueueShutdown {
+    shutdown: Arc<AtomicBool>,
+}
+
+impl NfQueueShutdown {
+    /// Request shutdown. The owner must still call NfQueueSource::shutdown to
+    /// drain pending packets and unbind the kernel queue cleanly.
+    pub fn request(&self) {
+        self.shutdown.store(true, Ordering::Release);
+    }
+}
+
+impl NfQueueSource {
+    pub fn shutdown_handle(&self) -> NfQueueShutdown {
+        NfQueueShutdown { shutdown: Arc::clone(&self.shutdown) }
+    }
+}
+
 impl PacketSource for NfQueueSource {
     fn recv<'b>(&mut self, buf: &'b mut [u8]) -> Result<Captured<'b>, CoreError> {
         loop {
