@@ -12,8 +12,9 @@ pub fn recalculate(
     // Copy all parsed metadata out before mutating the packet. PacketView
     // borrows the input slice, so keeping it alive would prevent checksum writes.
     let (ipv6, tcp, udp, protocol, l4_start) = {
-        let view = PacketView::parse(packet)
-            .map_err(|e| CoreError::Sink(format!("cannot parse packet for checksum repair: {e}")))?;
+        let view = PacketView::parse(packet).map_err(|e| {
+            CoreError::Sink(format!("cannot parse packet for checksum repair: {e}"))
+        })?;
         (
             view.is_ipv6(),
             view.is_tcp(),
