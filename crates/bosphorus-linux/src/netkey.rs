@@ -36,7 +36,11 @@ fn probe() -> Option<String> {
         .parse::<u32>()
         .ok()?;
     let dns = parse_resolv_conf(&fs::read_to_string("/etc/resolv.conf").unwrap_or_default());
-    let dns = dns\n        .iter()\n        .map(ToString::to_string)\n        .collect::<Vec<_>>()\n        .join(",");
+    let dns = dns
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
     let prefix = prefix_len(route.mask);
     Some(format!(
         "linux-v1;if={};mtu={};gw4={};net4={}/{};dns={}",
@@ -101,7 +105,11 @@ fn prefix_len(mask: Ipv4Addr) -> u8 {
 
 fn network(address: Ipv4Addr, prefix: u8) -> Ipv4Addr {
     let bits = u32::from(address);
-    let mask = if prefix == 0 {\n        0\n    } else {\n        u32::MAX << (32 - prefix)\n    };
+    let mask = if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    };
     Ipv4Addr::from(bits & mask)
 }
 
@@ -124,7 +132,10 @@ mod tests {
                      enp3s0 00000000 0101A8C0 0003 0 0 100 00FFFFFF\n\
                      enp3s0 0001A8C0 00000000 0001 0 0 10 00FFFFFF\n";
         let routes = parse_proc_routes(input);
-        let default = routes\n            .iter()\n            .find(|r| r.destination.is_unspecified())\n            .unwrap();
+        let default = routes
+            .iter()
+            .find(|r| r.destination.is_unspecified())
+            .unwrap();
         assert_eq!(default.interface, "enp3s0");
         assert_eq!(default.gateway, Ipv4Addr::new(192, 168, 1, 1));
         assert_eq!(default.metric, 100);
@@ -140,7 +151,10 @@ mod tests {
 
     #[test]
     fn network_prefix_math_is_correct() {
-        assert_eq!(\n            network(Ipv4Addr::new(192, 168, 1, 37), 24),\n            Ipv4Addr::new(192, 168, 1, 0)\n        );
+        assert_eq!(
+            network(Ipv4Addr::new(192, 168, 1, 37), 24),
+            Ipv4Addr::new(192, 168, 1, 0)
+        );
         assert_eq!(prefix_len(Ipv4Addr::new(255, 255, 255, 0)), 24);
     }
 
