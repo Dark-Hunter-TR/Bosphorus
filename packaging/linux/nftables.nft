@@ -2,6 +2,7 @@
 # are left untouched. Load with: sudo nft -f /usr/share/bosphorus/nftables.nft
 # Remove with: sudo nft delete table inet bosphorus
 table inet bosphorus {
+    comment "managed-by-bosphorus"
     chain input {
         type filter hook input priority mangle; policy accept;
         iifname "lo" accept
