@@ -90,7 +90,7 @@ jobs:
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then
             VERSION="0.0.0-test.${GITHUB_RUN_NUMBER}"
           fi
-          VERSION="${VERSION//-/~}"
+          VERSION="$(printf '%s' "$VERSION" | sed 's/-/~/g')"
           TOP="$PWD/rpmbuild"
           mkdir -p "$TOP/BUILD" "$TOP/BUILDROOT" "$TOP/RPMS" "$TOP/SOURCES" "$TOP/SPECS" "$TOP/SRPMS"
           cat > "$TOP/SPECS/bosphorus.spec" <<EOF
