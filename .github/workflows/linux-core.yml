@@ -27,10 +27,10 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Test core and Linux backend
-        run: cargo test -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --locked
+        run: cargo test -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --locked
 
       - name: Lint core and Linux backend
-        run: cargo clippy -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --all-targets --locked -- -D warnings
+        run: cargo clippy -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --all-targets --locked -- -D warnings
 
       - name: Build Linux runtime
-        run: cargo build -p bosphorus-linux-cli --release --locked
+        run: cargo build -p bosphorus-linux-cli --features linux-runtime --release --locked
