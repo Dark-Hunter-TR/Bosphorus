@@ -320,13 +320,14 @@ Derlemenizin gönderdiği tam gridi yazdırmak için
 
 ## Proje yapısı
 
-Üç crate'lik bir Cargo workspace'i:
+Dört crate'lik bir Cargo workspace'i:
 
 | Crate | Rolü |
 |---|---|
-| `bosphorus-core` | Motor: paket ayrıştırma, bağlantı takibi, strateji modeli, grid üretici, keşif zamanlayıcısı, ağ bazında kalıcılık. Platform bağımsız — WinDivert'e ya da Windows API'lerine bağımlılığı yok. |
+| `bosphorus-core` | Motor: paket ayrıştırma, bağlantı takibi, strateji modeli, grid üretici, keşif zamanlayıcısı ve ağ bazında kalıcılık. Platform bağımsızdır; WinDivert'e veya Windows API'lerine bağımlı değildir. |
 | `bosphorus-divert` | WinDivert 2.2 çevresinde ince, tahsissiz (allocation-free) güvenli bir sarmalayıcı. |
-| `bosphorus-cli` | `bosphorus` ikili dosyası. WinDivert arka ucunu çekirdek motora bağlar; Windows Hizmeti barındırıcısını, ağ-anahtarı hesabını, rota-değişikliği izlemeyi, günlüklemeyi ve CLI'nin çevrilmiş mesaj kataloğunu ekler. |
+| `bosphorus-cli` | Windows `bosphorus` ikili dosyası. WinDivert arka ucunu çekirdek motora bağlar ve Windows Hizmeti ile CLI'yi sağlar. |
+| `bosphorus-linux` | Linux IPv4/IPv6 rota, MTU ve DNS tabanlı ağ kimliği ile rota değişikliği izleme. NFQUEUE paket yakalama ve Linux CLI henüz uygulanmadı. |
 
 ## Gereksinimler
 
