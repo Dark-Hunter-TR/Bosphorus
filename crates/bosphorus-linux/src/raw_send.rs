@@ -46,7 +46,10 @@ impl RawPacketSender {
                     sin_zero: [0; 8],
                 };
                 send_to(
-                    self.ipv4.as_ref().expect("IPv4 socket initialized").as_raw_fd(),
+                    self.ipv4
+                        .as_ref()
+                        .expect("IPv4 socket initialized")
+                        .as_raw_fd(),
                     packet,
                     &sockaddr as *const _ as *const libc::sockaddr,
                     std::mem::size_of_val(&sockaddr) as libc::socklen_t,
@@ -83,10 +86,14 @@ impl RawPacketSender {
                         .insert(key, open_ipv6_socket(source, protocol, self.fwmark)?);
                 }
 
-                let fd = self.ipv6.get(&key).expect("IPv6 socket initialized").as_raw_fd();
+                let fd = self
+                    .ipv6
+                    .get(&key)
+                    .expect("IPv6 socket initialized")
+                    .as_raw_fd();
                 let hop_limit = packet[7] as libc::c_int;
-                let traffic_class = (((packet[0] & 0x0f) as libc::c_int) << 4)
-                    | ((packet[1] as libc::c_int) >> 4);
+                let traffic_class =
+                    (((packet[0] & 0x0f) as libc::c_int) << 4) | ((packet[1] as libc::c_int) >> 4);
                 set_socket_option(
                     fd,
                     libc::IPPROTO_IPV6,
@@ -150,11 +157,7 @@ fn open_ipv4_socket(fwmark: u32) -> Result<OwnedFd, CoreError> {
     Ok(fd)
 }
 
-fn open_ipv6_socket(
-    source: Ipv6Addr,
-    protocol: u8,
-    fwmark: u32,
-) -> Result<OwnedFd, CoreError> {
+fn open_ipv6_socket(source: Ipv6Addr, protocol: u8, fwmark: u32) -> Result<OwnedFd, CoreError> {
     let fd = unsafe {
         libc::socket(
             libc::AF_INET6,
