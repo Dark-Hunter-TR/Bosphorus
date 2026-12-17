@@ -3,9 +3,9 @@
 
 use crate::error::CoreError;
 
-/// Opaque backend address blob. For the WinDivert backend this is exactly a
-/// `WINDIVERT_ADDRESS` (80 bytes in WinDivert 2.2). The core never interprets
-/// it — it only carries it from a `recv` back to the matching `inject`.
+/// Opaque backend token carried unchanged from `recv` to the matching verdict.
+/// Its representation is owned by the capture backend; the core never reads it.
+/// Backends must validate their own token format before using it.
 #[derive(Clone, Copy)]
 pub struct RawAddr(pub [u8; 80]);
 
@@ -59,11 +59,10 @@ pub trait PacketSink: Send {
     fn inject(&mut self, packet: &[u8], meta: &CaptureMeta) -> Result<(), CoreError>;
     /// Explicitly discard a captured packet.
     ///
-    /// Backends where not injecting is itself a drop may keep this default.
-    /// Queued backends such as NFQUEUE must issue the corresponding verdict.
-    fn drop_packet(&mut self, _meta: &CaptureMeta) -> Result<(), CoreError> {
-        Ok(())
-    }
+    /// Resolve the original capture without forwarding it. This is mandatory:
+    /// queued backends must issue an explicit kernel verdict, and non-queued
+    /// backends must explicitly document their discard semantics.
+    fn drop_packet(&mut self, meta: &CaptureMeta) -> Result<(), CoreError>;
     /// Inject a batch in order (fake packets, fragments …).
     fn inject_batch(&mut self, batch: &SendBatch) -> Result<(), CoreError>;
     /// Recompute checksums in-place over a mutated packet and refresh the
