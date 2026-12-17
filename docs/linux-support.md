@@ -98,12 +98,11 @@ socket (normally CAP_NET_ADMIN) and lazily requires raw-socket permission
 must use queue-bypass/fail-open policy and exclude the configured fwmark from
 recapture.
 
-Before starting the runtime, install nftables and load the supplied dedicated
-ruleset with `sudo nft -f /usr/share/bosphorus/nftables.nft`. It creates only
-the `inet bosphorus` table and does not flush any other table. Remove it with
-`sudo nft delete table inet bosphorus` after stopping the service. The current
-systemd unit does not automatically mutate firewall state; automated,
-transactional setup/rollback remains a validation requirement.
+The systemd unit uses a dedicated firewall helper to install and remove only
+the `inet bosphorus` table. It refuses to replace an existing table unless it
+has the Bosphorus ownership comment, and removes the table on service stop or
+failed startup. Other nftables tables and rules are not flushed. The helper
+and its rollback behavior still need network-namespace failure-injection tests.
 
 ## Remaining implementation work
 
