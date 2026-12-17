@@ -31,12 +31,14 @@ priority = "optional"
 assets = [
     ["../../target/release/bosphorus", "usr/bin/", "755"],
     ["../../packaging/linux/bosphorus.service", "lib/systemd/system/", "644"],
-    ["packaging/linux/nftables.nft", "usr/share/bosphorus/", "644"],
+    ["../../packaging/linux/nftables.nft", "usr/share/bosphorus/", "644"],
+    ["../../packaging/linux/bosphorus-firewall", "usr/libexec/", "755"],
 ]
 
 [package.metadata.generate-rpm]
 assets = [
     { source = "../../target/release/bosphorus", dest = "/usr/bin/bosphorus", mode = "755" },
     { source = "../../packaging/linux/bosphorus.service", dest = "/usr/lib/systemd/system/bosphorus.service", mode = "644" },
-    { source = "packaging/linux/nftables.nft", dest = "/usr/share/bosphorus/nftables.nft", mode = "644" },
+    { source = "../../packaging/linux/nftables.nft", dest = "/usr/share/bosphorus/nftables.nft", mode = "644" },
+    { source = "../../packaging/linux/bosphorus-firewall", dest = "/usr/libexec/bosphorus-firewall", mode = "755" },
 ]
