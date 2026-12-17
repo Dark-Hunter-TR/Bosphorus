@@ -9,6 +9,9 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use bosphorus_core::NetworkIdentity;
 
+const RTF_UP: u16 = 0x1;
+const RTF_HOST: u16 = 0x4;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Route {
     interface: String,
@@ -16,6 +19,7 @@ struct Route {
     destination: Ipv4Addr,
     mask: Ipv4Addr,
     metric: u32,
+    flags: u16,
 }
 
 pub fn compute() -> NetworkIdentity {
@@ -41,19 +45,32 @@ fn probe() -> Option<String> {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let subnet = routes
-        .iter()
-        .filter(|r| r.interface == route.interface && r.gateway.is_unspecified() && !r.mask.is_unspecified())
-        .max_by_key(|r| prefix_len(r.mask))
-        .map(|r| {
-            let prefix = prefix_len(r.mask);
-            format!("{}/{}", network(r.destination, prefix), prefix)
-        })
-        .unwrap_or_else(|| "unknown".to_owned());
+    let subnet = subnet_for(&routes, &route.interface).unwrap_or_else(|| "unknown".to_owned());
+
     Some(format!(
         "linux-v1;if={};mtu={};gw4={};net4={};dns={}",
         route.interface, mtu, route.gateway, subnet, dns
     ))
+}
+
+fn subnet_for(routes: &[Route], interface: &str) -> Option<String> {
+    routes
+        .iter()
+        .filter(|route| {
+            route.interface == interface
+                && route.gateway.is_unspecified()
+                && route.flags & RTF_HOST == 0
+                && prefix_len(route.mask).is_some()
+        })
+        .max_by_key(|route| prefix_len(route.mask))
+        .and_then(|route| {
+            let prefix = prefix_len(route.mask)?;
+            Some(format!(
+                "{}/{}",
+                network(route.destination, prefix),
+                prefix
+            ))
+        })
 }
 
 fn parse_proc_routes(contents: &str) -> Vec<Route> {
@@ -66,7 +83,7 @@ fn parse_proc_routes(contents: &str) -> Vec<Route> {
                 return None;
             }
             let flags = u16::from_str_radix(fields[3], 16).ok()?;
-            if flags & 0x1 == 0 {
+            if flags & RTF_UP == 0 {
                 return None;
             }
             Some(Route {
@@ -75,6 +92,7 @@ fn parse_proc_routes(contents: &str) -> Vec<Route> {
                 gateway: parse_proc_ipv4(fields[2])?,
                 metric: fields[6].parse().ok()?,
                 mask: parse_proc_ipv4(fields[7])?,
+                flags,
             })
         })
         .collect()
@@ -102,8 +120,16 @@ fn parse_resolv_conf(contents: &str) -> Vec<IpAddr> {
     servers
 }
 
-fn prefix_len(mask: Ipv4Addr) -> u8 {
-    u32::from(mask).count_ones() as u8
+/// Return a prefix only for a contiguous IPv4 netmask.
+fn prefix_len(mask: Ipv4Addr) -> Option<u8> {
+    let bits = u32::from(mask);
+    let prefix = bits.leading_ones() as u8;
+    let expected = if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    (bits == expected).then_some(prefix)
 }
 
 fn network(address: Ipv4Addr, prefix: u8) -> Ipv4Addr {
@@ -131,17 +157,56 @@ mod tests {
 
     #[test]
     fn parses_default_route_and_ignores_non_default_routes() {
-        let input = "Iface Destination Gateway Flags RefCnt Use Metric Mask\n\
-                     enp3s0 00000000 0101A8C0 0003 0 0 100 00FFFFFF\n\
+        let input = "Iface Destination Gateway Flags RefCnt Use Metric Mask\n\\
+                     enp3s0 00000000 0101A8C0 0003 0 0 100 00000000\n\\
                      enp3s0 0001A8C0 00000000 0001 0 0 10 00FFFFFF\n";
         let routes = parse_proc_routes(input);
         let default = routes
             .iter()
-            .find(|r| r.destination.is_unspecified())
+            .find(|route| route.destination.is_unspecified())
             .unwrap();
         assert_eq!(default.interface, "enp3s0");
         assert_eq!(default.gateway, Ipv4Addr::new(192, 168, 1, 1));
         assert_eq!(default.metric, 100);
+    }
+
+    #[test]
+    fn subnet_selection_ignores_host_and_non_contiguous_routes() {
+        let routes = vec![
+            Route {
+                interface: "enp3s0".into(),
+                gateway: Ipv4Addr::UNSPECIFIED,
+                destination: Ipv4Addr::new(192, 168, 1, 0),
+                mask: Ipv4Addr::new(255, 255, 255, 0),
+                metric: 0,
+                flags: RTF_UP,
+            },
+            Route {
+                interface: "enp3s0".into(),
+                gateway: Ipv4Addr::UNSPECIFIED,
+                destination: Ipv4Addr::new(192, 168, 1, 37),
+                mask: Ipv4Addr::new(255, 255, 255, 255),
+                metric: 0,
+                flags: RTF_UP | RTF_HOST,
+            },
+            Route {
+                interface: "enp3s0".into(),
+                gateway: Ipv4Addr::UNSPECIFIED,
+                destination: Ipv4Addr::new(192, 168, 2, 0),
+                mask: Ipv4Addr::new(255, 0, 255, 0),
+                metric: 0,
+                flags: RTF_UP,
+            },
+        ];
+
+        assert_eq!(subnet_for(&routes, "enp3s0").as_deref(), Some("192.168.1.0/24"));
+    }
+
+    #[test]
+    fn rejects_non_contiguous_netmasks() {
+        assert_eq!(prefix_len(Ipv4Addr::new(255, 255, 255, 0)), Some(24));
+        assert_eq!(prefix_len(Ipv4Addr::new(255, 0, 255, 0)), None);
+        assert_eq!(prefix_len(Ipv4Addr::UNSPECIFIED), Some(0));
     }
 
     #[test]
@@ -158,7 +223,7 @@ mod tests {
             network(Ipv4Addr::new(192, 168, 1, 37), 24),
             Ipv4Addr::new(192, 168, 1, 0)
         );
-        assert_eq!(prefix_len(Ipv4Addr::new(255, 255, 255, 0)), 24);
+        assert_eq!(prefix_len(Ipv4Addr::new(255, 255, 255, 0)), Some(24));
     }
 
     #[test]
