@@ -34,6 +34,9 @@ pub struct NfQueueConfig {
     /// Preserve connectivity when the kernel queue fills. nftables rules
     /// should additionally use the queue-bypass option.
     pub fail_open: bool,
+    /// Mark assigned to generated raw packets. nftables must exclude this mark
+    /// from NFQUEUE rules to prevent reinjection loops.
+    pub fwmark: u32,
 }
 
 impl Default for NfQueueConfig {
@@ -42,6 +45,7 @@ impl Default for NfQueueConfig {
             queue_num: 200,
             max_len: 1024,
             fail_open: true,
+            fwmark: 0x4000_0000,
         }
     }
 }
@@ -49,9 +53,11 @@ impl Default for NfQueueConfig {
 struct QueueSession {
     queue: Queue,
     queue_num: u16,
+    fwmark: u32,
     pending: HashMap<(u16, u32), Message>,
     poisoned: bool,
     bound: bool,
+    raw_sender: Option<crate::raw_send::RawPacketSender>,
 }
 
 /// A matched NFQUEUE source/sink pair sharing the same kernel queue socket.
@@ -98,9 +104,11 @@ impl NfQueuePair {
         let shared = Arc::new(Mutex::new(QueueSession {
             queue,
             queue_num: config.queue_num,
+            fwmark: config.fwmark,
             pending: HashMap::new(),
             poisoned: false,
             bound: true,
+            raw_sender: None,
         }));
         let shutdown = Arc::new(AtomicBool::new(false));
 
@@ -358,10 +366,30 @@ impl PacketSink for NfQueueSink {
         Self::commit(&mut session, message)
     }
 
-    fn inject_batch(&mut self, _batch: &SendBatch) -> Result<(), CoreError> {
-        Err(CoreError::Sink(
-            "Linux raw-packet batch sender is not implemented; refusing to silently discard generated packets".into(),
-        ))
+    fn inject_batch(&mut self, batch: &SendBatch) -> Result<(), CoreError> {
+        if batch.items.is_empty() {
+            return Ok(());
+        }
+        let mut session = self
+            .shared
+            .lock()
+            .map_err(|_| CoreError::Sink("NFQUEUE session lock poisoned".into()))?;
+        if session.poisoned || self.shutdown.load(Ordering::Acquire) {
+            return Err(CoreError::Sink("NFQUEUE session is not active".into()));
+        }
+
+        if session.raw_sender.is_none() {
+            // Open lazily so pass-through-only sessions do not require
+            // CAP_NET_RAW until a strategy actually emits generated packets.
+            session.raw_sender = Some(crate::raw_send::RawPacketSender::new(
+                session.fwmark,
+            ));
+        }
+        let sender = session.raw_sender.as_mut().expect("sender initialized");
+        for item in &batch.items {
+            sender.send(&item.bytes)?;
+        }
+        Ok(())
     }
 
     fn recalc_checksums(
