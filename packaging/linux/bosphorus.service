@@ -1,0 +1,20 @@
+[Unit]
+Description=Bosphorus Linux NFQUEUE runtime
+Documentation=https://github.com/Dark-Hunter-TR/Bosphorus
+Wants=network-online.target
+After=network-online.target nftables.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/bosphorus run
+Restart=on-failure
+RestartSec=2
+StateDirectory=bosphorus
+Environment=XDG_STATE_HOME=/var/lib
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
