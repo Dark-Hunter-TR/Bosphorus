@@ -37,6 +37,9 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           VERSION="${VERSION#linux-v}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            VERSION="0.0.0-test.${GITHUB_RUN_NUMBER}"
+          fi
           mkdir -p dist/bosphorus-${VERSION}/usr/bin dist/bosphorus-${VERSION}/usr/lib/systemd/system dist/bosphorus-${VERSION}/usr/share/bosphorus dist/bosphorus-${VERSION}/usr/libexec
           install -m755 target/release/bosphorus dist/bosphorus-${VERSION}/usr/bin/bosphorus
           install -m644 packaging/linux/bosphorus.service dist/bosphorus-${VERSION}/usr/lib/systemd/system/
@@ -52,6 +55,9 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           VERSION="${VERSION#linux-v}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            VERSION="0.0.0-test.${GITHUB_RUN_NUMBER}"
+          fi
           ROOT="$PWD/deb-root"
           mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/bin" "$ROOT/usr/lib/systemd/system" "$ROOT/usr/share/bosphorus"
           install -m755 target/release/bosphorus "$ROOT/usr/bin/bosphorus"
@@ -79,6 +85,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y rpm
           VERSION="${VERSION#linux-v}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            VERSION="0.0.0-test.${GITHUB_RUN_NUMBER}"
+          fi
           VERSION="${VERSION//-/~}"
           TOP="$PWD/rpmbuild"
           mkdir -p "$TOP/BUILD" "$TOP/BUILDROOT" "$TOP/RPMS" "$TOP/SOURCES" "$TOP/SPECS" "$TOP/SRPMS"
@@ -114,7 +123,10 @@ jobs:
         env:
           VERSION: ${{ github.ref_name }}
         run: |
-          docker run --rm -e VERSION="${VERSION#linux-v}" -v "$PWD/packaging/arch:/pkg" -w /pkg archlinux:latest bash -lc '
+          docker run --rm -e VERSION="${VERSION#linux-v}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            VERSION="0.0.0-test.${GITHUB_RUN_NUMBER}"
+          fi -v "$PWD/packaging/arch:/pkg" -w /pkg archlinux:latest bash -lc '
             pacman -Syu --noconfirm --needed base-devel rust
             PKGVER="${VERSION//-/_}"
             sed -i "s/^pkgver=.*/pkgver=$PKGVER/" PKGBUILD
