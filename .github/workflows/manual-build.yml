@@ -262,7 +262,7 @@ jobs:
           install -m644 packaging/linux/bosphorus.service dist/
           install -m644 packaging/linux/nftables.nft dist/
           install -m755 packaging/linux/bosphorus-firewall dist/
-          tar -C dist -czf "bosphorus-v${{ needs.build.outputs.cli_version }}-linux-x86_64.tar.gz" \
+          tar -C dist -czf "dist/bosphorus-v${{ needs.build.outputs.linux_cli_version }}-linux-x86_64.tar.gz" \
             bosphorus bosphorus.service nftables.nft bosphorus-firewall
           cd dist
           sha256sum bosphorus bosphorus.service nftables.nft bosphorus-firewall *.tar.gz > SHA256SUMS.txt
