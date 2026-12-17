@@ -37,7 +37,7 @@ configured through nftables. It must preserve the engine's packet semantics:
 - Accept an unchanged packet or replace the queued packet with the transformed
   original when the engine forwards it.
 - Preserve ordered batch injection. NFQUEUE can replace only the queued packet
-  itself; extra packets in a SendBatch need a separate reinjection path.
+  itself; generated packets are sent through separate marked raw sockets.
 - Recompute IPv4 and TCP/UDP checksums after packet mutation. IPv6 has no IP
   header checksum. Fragmented packets and IPv6 jumbograms are rejected by the
   current checksum helper; GSO and partial-checksum offload remain disabled.
@@ -80,11 +80,11 @@ dropping its generated items.
 ## Runtime requirements
 
 The first intended runtime target is Linux x86_64 with a kernel providing
-nfnetlink_queue and nf_tables. Running packet interception currently requires permission to bind
-the NFQUEUE socket (normally CAP_NET_ADMIN) and lazily requires raw-socket
-permission (normally CAP_NET_RAW) when a generated batch is emitted. The
-nftables rules must use queue-bypass/fail-open policy and exclude the configured
-fwmark from recapture.
+nfnetlink_queue and nf_tables. Running packet interception currently requires permission to bind the NFQUEUE
+socket (normally CAP_NET_ADMIN) and lazily requires raw-socket permission
+(normally CAP_NET_RAW) when a generated batch is emitted. The nftables rules
+must use queue-bypass/fail-open policy and exclude the configured fwmark from
+recapture.
 
 The installer must check for required kernel features and nftables userspace
 tools before changing firewall state. It must also provide reliable rollback
@@ -92,12 +92,10 @@ if startup fails or the process exits unexpectedly.
 
 ## Remaining implementation work
 
-1. Define and test a backend token with explicit packet identity, queue number,
-   hook, address family, and ingress/egress interface metadata.
-2. Harden and test the initial NFQUEUE source: bounded receive buffers, queue
-   configuration, fail-open/fail-closed policy, and deterministic shutdown.
-3. Validate the original-packet verdict path for ACCEPT, DROP, and replacement
-   payloads under send errors and queue shutdown.
+1. Extend CaptureMeta with NFQUEUE hook and interface-index metadata.
+2. Harden and test the initial NFQUEUE source: bounded receive buffers,
+   truncation pass-through, queue configuration, fail-open policy, and shutdown.
+3. Validate exactly-once verdict behavior under send errors and queue shutdown.
 4. [x] Implement separate marked raw-socket reinjection for generated batches.
 5. [x] Implement basic IPv4/IPv6 TCP/UDP checksum repair; validate offload
    behavior, fragments, and extension-header edge cases.
