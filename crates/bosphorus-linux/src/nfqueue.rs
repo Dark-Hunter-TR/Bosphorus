@@ -75,6 +75,11 @@ impl NfQueuePair {
                 "NFQUEUE max_len must be greater than zero".into(),
             ));
         }
+        if config.fwmark == 0 {
+            return Err(CoreError::Config(
+                "NFQUEUE fwmark must be non-zero for raw-packet loop prevention".into(),
+            ));
+        }
 
         let mut queue =
             Queue::open().map_err(|e| CoreError::Source(format!("open NFQUEUE socket: {e}")))?;
@@ -87,6 +92,7 @@ impl NfQueuePair {
         let configure = queue
             .set_queue_max_len(config.queue_num, config.max_len)
             .and_then(|_| queue.set_fail_open(config.queue_num, config.fail_open))
+            .and_then(|_| queue.set_recv_gso(config.queue_num, false))
             .and_then(|_| queue.set_recv_enobufs(true));
 
         if let Err(error) = configure {
@@ -449,6 +455,7 @@ mod tests {
         assert_eq!(config.queue_num, 200);
         assert_eq!(config.max_len, 1024);
         assert!(config.fail_open);
+        assert_eq!(config.fwmark, 0x4000_0000);
     }
 
     #[test]
