@@ -2,8 +2,8 @@
 
 ## Status
 
-The platform-independent core and the Linux network-discovery crate build and
-run their tests on Linux. The Linux crate currently provides:
+The platform-independent core and Linux crate are covered by a Linux CI workflow.
+The Linux crate currently provides:
 
 - IPv4 default-route and connected-subnet discovery.
 - IPv6 default-route and connected-prefix discovery.
@@ -11,12 +11,14 @@ run their tests on Linux. The Linux crate currently provides:
 - A polling route watcher that detects identity changes without depending on
   NetworkManager or systemd-networkd.
 
-**The Linux packet engine is only partially implemented.** An initial NFQUEUE
-source/sink now opens a queue, receives packets, tracks queue-scoped packet IDs,
-and commits original-packet ACCEPT/DROP verdicts. It is not wired into a Linux
-CLI or service. Raw batch reinjection and checksum repair deliberately return
-explicit errors, so this is not yet a usable DPI-bypass runtime. A green Linux
-crate build is not evidence of end-to-end interception.
+**The Linux packet engine is partially implemented.** It now has an initial
+NFQUEUE source/sink with queue-scoped pending packet IDs and ACCEPT/DROP/
+replacement-payload verdicts, a marked raw IPv4/IPv6 sender for generated
+batches, and IPv4/IPv6 TCP/UDP checksum repair. It is not wired into a Linux
+CLI or service, and nftables rules are not installed or managed. Runtime
+behavior, checksum/offload edge cases, failure recovery, and end-to-end
+interception still need network-namespace tests. This is not yet a usable
+DPI-bypass runtime.
 
 ## Backend design
 
@@ -26,15 +28,19 @@ The implementation decision and dependency evaluation are recorded in
 Linux packet interception is planned around Netfilter Queue (NFQUEUE),
 configured through nftables. It must preserve the engine's packet semantics:
 
-- Receive IPv4 and IPv6 packets with direction, hook, and interface metadata.
+- Receive IPv4 and IPv6 packets with direction and hook metadata. The current
+  backend accepts PRE_ROUTING/LOCAL_IN as ingress and LOCAL_OUT as egress;
+  FORWARD and POSTROUTING are rejected until interface-aware direction handling
+  is implemented.
 - Return exactly one explicit verdict for every queued packet, including
   packets the engine decides to discard.
 - Accept an unchanged packet or replace the queued packet with the transformed
   original when the engine forwards it.
 - Preserve ordered batch injection. NFQUEUE can replace only the queued packet
   itself; extra packets in a SendBatch need a separate reinjection path.
-- Recompute IPv4 and TCP/UDP checksums after packet mutation, while respecting
-  checksum and segmentation offload metadata.
+- Recompute IPv4 and TCP/UDP checksums after packet mutation. IPv6 has no IP
+  header checksum. Fragmented packets and IPv6 jumbograms are rejected by the
+  current checksum helper; GSO and partial-checksum offload remain disabled.
 - Avoid recapturing reinjected packets and prevent queue-loop deadlocks.
 - Treat queue loss, shutdown, and netlink errors as explicit backend errors.
 - Install and remove only Bosphorus-owned nftables rules. Never flush a user's
@@ -53,7 +59,9 @@ original before returning the error.
 The initial Linux backend stores each received message until its matching
 sink operation consumes it. If verdict transmission returns an error, it marks
 the session poisoned and refuses retries because the kernel may already have
-committed the packet ID. This behavior still needs failure-injection tests.
+committed the packet ID. Shutdown drains messages already buffered by the
+Netlink client and pending engine tokens before unbinding. These paths still
+need failure-injection tests.
 
 RawAddr is an opaque backend-owned enum. WinDivert carries its serialized
 80-byte address, while NFQUEUE carries its queue number and packet ID as
@@ -72,9 +80,11 @@ dropping its generated items.
 ## Runtime requirements
 
 The first intended runtime target is Linux x86_64 with a kernel providing
-nfnetlink_queue and nf_tables. Running packet interception requires root or
-the narrowly scoped capabilities and queue permissions required by the final
-deployment model.
+nfnetlink_queue and nf_tables. Running packet interception currently requires permission to bind
+the NFQUEUE socket (normally CAP_NET_ADMIN) and lazily requires raw-socket
+permission (normally CAP_NET_RAW) when a generated batch is emitted. The
+nftables rules must use queue-bypass/fail-open policy and exclude the configured
+fwmark from recapture.
 
 The installer must check for required kernel features and nftables userspace
 tools before changing firewall state. It must also provide reliable rollback
@@ -88,9 +98,9 @@ if startup fails or the process exits unexpectedly.
    configuration, fail-open/fail-closed policy, and deterministic shutdown.
 3. Validate the original-packet verdict path for ACCEPT, DROP, and replacement
    payloads under send errors and queue shutdown.
-4. Implement separate reinjection for generated batch packets, including
-   packet marks to prevent recapture.
-5. Implement checksum repair and validate offload behavior for IPv4 and IPv6.
+4. [x] Implement separate marked raw-socket reinjection for generated batches.
+5. [x] Implement basic IPv4/IPv6 TCP/UDP checksum repair; validate offload
+   behavior, fragments, and extension-header edge cases.
 6. Add a Linux CLI entry point and a service lifecycle with idempotent nftables
    setup/teardown.
 7. Add Arch Linux and Debian/Ubuntu packaging only after the Linux binary and
