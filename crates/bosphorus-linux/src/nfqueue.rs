@@ -1,0 +1,351 @@
+//! Linux NFQUEUE packet source and original-packet verdict sink.
+//!
+//! The source and sink share one queue socket because packet IDs and verdicts
+//! belong to the queue session. Generated batch packets deliberately use a
+//! separate, not-yet-implemented sender.
+
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use bosphorus_core::{
+    CaptureMeta, Captured, ChecksumWhich, CoreError, PacketSink, PacketSource, RawAddr, SendBatch,
+};
+use nfq_updated::{Message, Queue, Verdict};
+
+const NF_INET_PRE_ROUTING: u8 = 0;
+const NF_INET_LOCAL_IN: u8 = 1;
+const NF_INET_FORWARD: u8 = 2;
+const NF_INET_LOCAL_OUT: u8 = 3;
+const NF_INET_POST_ROUTING: u8 = 4;
+
+const ETH_P_IP: u16 = 0x0800;
+const ETH_P_IPV6: u16 = 0x86dd;
+const RECEIVE_RETRY_DELAY: Duration = Duration::from_millis(10);
+
+/// Configuration for one NFQUEUE session.
+#[derive(Clone, Copy, Debug)]
+pub struct NfQueueConfig {
+    pub queue_num: u16,
+    pub max_len: u32,
+    /// Preserve connectivity when the kernel queue fills. nftables rules
+    /// should additionally use the queue-bypass option.
+    pub fail_open: bool,
+}
+
+impl Default for NfQueueConfig {
+    fn default() -> Self {
+        Self {
+            queue_num: 200,
+            max_len: 1024,
+            fail_open: true,
+        }
+    }
+}
+
+struct QueueSession {
+    queue: Queue,
+    queue_num: u16,
+    pending: HashMap<(u16, u32), Message>,
+    poisoned: bool,
+    bound: bool,
+}
+
+/// A matched NFQUEUE source/sink pair sharing the same kernel queue socket.
+pub struct NfQueuePair;
+
+impl NfQueuePair {
+    /// Open and bind one queue, returning its source and sink halves.
+    ///
+    /// The socket is nonblocking internally so shutdown can reliably interrupt
+    /// the source's receive loop without closing a descriptor from another
+    /// thread.
+    pub fn open(config: NfQueueConfig) -> Result<(NfQueueSource, NfQueueSink), CoreError> {
+        if config.max_len == 0 {
+            return Err(CoreError::Config(
+                "NFQUEUE max_len must be greater than zero".into(),
+            ));
+        }
+
+        let mut queue = Queue::open()
+            .map_err(|e| CoreError::Source(format!("open NFQUEUE socket: {e}")))?;
+        queue.set_nonblocking(true);
+        queue
+            .bind(config.queue_num)
+            .map_err(|e| CoreError::Source(format!("bind NFQUEUE {}: {e}", config.queue_num)))?;
+
+        let configure = queue
+            .set_queue_max_len(config.queue_num, config.max_len)
+            .and_then(|_| queue.set_fail_open(config.queue_num, config.fail_open))
+            .and_then(|_| queue.set_recv_enobufs(true));
+
+        if let Err(error) = configure {
+            let _ = queue.unbind(config.queue_num);
+            return Err(CoreError::Source(format!(
+                "configure NFQUEUE {}: {error}",
+                config.queue_num
+            )));
+        }
+
+        let shared = Arc::new(Mutex::new(QueueSession {
+            queue,
+            queue_num: config.queue_num,
+            pending: HashMap::new(),
+            poisoned: false,
+            bound: true,
+        }));
+        let shutdown = Arc::new(AtomicBool::new(false));
+
+        Ok((
+            NfQueueSource {
+                shared: Arc::clone(&shared),
+                shutdown: Arc::clone(&shutdown),
+            },
+            NfQueueSink { shared, shutdown },
+        ))
+    }
+}
+
+/// Blocking-at-the-trait-boundary packet source backed by a nonblocking queue.
+pub struct NfQueueSource {
+    shared: Arc<Mutex<QueueSession>>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl PacketSource for NfQueueSource {
+    fn recv<'b>(&mut self, buf: &'b mut [u8]) -> Result<Captured<'b>, CoreError> {
+        loop {
+            if self.shutdown.load(Ordering::Acquire) {
+                return Err(CoreError::SourceShutdown);
+            }
+
+            let mut session = self
+                .shared
+                .lock()
+                .map_err(|_| CoreError::Source("NFQUEUE session lock poisoned".into()))?;
+
+            if session.poisoned {
+                return Err(CoreError::Source(
+                    "NFQUEUE session is poisoned after an ambiguous verdict failure".into(),
+                ));
+            }
+
+            match session.queue.recv() {
+                Ok(message) => {
+                    let queue_num = message.get_queue_num();
+                    let packet_id = message.get_packet_id();
+                    let token = (queue_num, packet_id);
+
+                    if queue_num != session.queue_num || session.pending.contains_key(&token) {
+                        session.poisoned = true;
+                        return Err(CoreError::Source(
+                            "NFQUEUE returned an invalid or duplicate packet identity".into(),
+                        ));
+                    }
+
+                    let payload = message.get_payload();
+                    if payload.len() > buf.len() {
+                        let packet_len = payload.len();
+                        let mut message = message;
+                        message.set_verdict(Verdict::Drop);
+                        if let Err(error) = session.queue.verdict(message) {
+                            session.poisoned = true;
+                            return Err(CoreError::Source(format!(
+                                "oversized packet drop verdict is ambiguous: {error}"
+                            )));
+                        }
+                        return Err(CoreError::Source(format!(
+                            "queued packet length {packet_len} exceeds capture buffer {}",
+                            buf.len()
+                        )));
+                    }
+
+                    let len = payload.len();
+                    buf[..len].copy_from_slice(payload);
+                    let meta = capture_meta(queue_num, packet_id, &message);
+                    session.pending.insert(token, message);
+
+                    return Ok(Captured {
+                        data: &mut buf[..len],
+                        meta,
+                    });
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    drop(session);
+                    thread::sleep(RECEIVE_RETRY_DELAY);
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    session.poisoned = true;
+                    return Err(CoreError::Source(format!(
+                        "NFQUEUE receive failed; queue session stopped: {error}"
+                    )));
+                }
+            }
+        }
+    }
+
+    fn shutdown(&mut self) -> Result<(), CoreError> {
+        self.shutdown.store(true, Ordering::Release);
+        let mut session = self
+            .shared
+            .lock()
+            .map_err(|_| CoreError::Source("NFQUEUE session lock poisoned".into()))?;
+
+        if session.poisoned {
+            return Err(CoreError::Source(
+                "cannot cleanly shut down a poisoned NFQUEUE session".into(),
+            ));
+        }
+
+        let pending = std::mem::take(&mut session.pending);
+        for (_, mut message) in pending {
+            message.set_verdict(Verdict::Drop);
+            if let Err(error) = session.queue.verdict(message) {
+                session.poisoned = true;
+                return Err(CoreError::Source(format!(
+                    "pending packet drop during shutdown is ambiguous: {error}"
+                )));
+            }
+        }
+
+        if session.bound {
+            if let Err(error) = session.queue.unbind(session.queue_num) {
+                session.poisoned = true;
+                return Err(CoreError::Source(format!(
+                    "unbind NFQUEUE {}: {error}",
+                    session.queue_num
+                )));
+            }
+            session.bound = false;
+        }
+
+        Ok(())
+    }
+}
+
+/// Verdict sink for the original packet captured by NfQueueSource.
+pub struct NfQueueSink {
+    shared: Arc<Mutex<QueueSession>>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl NfQueueSink {
+    fn take_pending(
+        session: &mut QueueSession,
+        meta: &CaptureMeta,
+    ) -> Result<Message, CoreError> {
+        let (queue_num, packet_id) = match meta.raw {
+            RawAddr::Nfqueue {
+                queue_num,
+                packet_id,
+            } => (queue_num, packet_id),
+            _ => {
+                return Err(CoreError::Sink(
+                    "capture token does not belong to NFQUEUE".into(),
+                ))
+            }
+        };
+
+        if queue_num != session.queue_num {
+            return Err(CoreError::Sink(format!(
+                "NFQUEUE token belongs to queue {queue_num}, active queue is {}",
+                session.queue_num
+            )));
+        }
+
+        session
+            .pending
+            .remove(&(queue_num, packet_id))
+            .ok_or_else(|| CoreError::Sink("NFQUEUE packet token is stale or already resolved".into()))
+    }
+
+    fn commit(session: &mut QueueSession, message: Message) -> Result<(), CoreError> {
+        if let Err(error) = session.queue.verdict(message) {
+            // The kernel may have committed the verdict despite the userspace
+            // send error. Never retry this packet ID or issue a second verdict.
+            session.poisoned = true;
+            return Err(CoreError::Sink(format!(
+                "NFQUEUE verdict outcome is ambiguous; session poisoned: {error}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl PacketSink for NfQueueSink {
+    fn inject(&mut self, packet: &[u8], meta: &CaptureMeta) -> Result<(), CoreError> {
+        let mut session = self
+            .shared
+            .lock()
+            .map_err(|_| CoreError::Sink("NFQUEUE session lock poisoned".into()))?;
+        if session.poisoned || self.shutdown.load(Ordering::Acquire) {
+            return Err(CoreError::Sink("NFQUEUE session is not active".into()));
+        }
+
+        let mut message = Self::take_pending(&mut session, meta)?;
+        if message.get_payload() != packet {
+            message.set_payload(packet.to_vec());
+        }
+        message.set_verdict(Verdict::Accept);
+        Self::commit(&mut session, message)
+    }
+
+    fn drop_packet(&mut self, meta: &CaptureMeta) -> Result<(), CoreError> {
+        let mut session = self
+            .shared
+            .lock()
+            .map_err(|_| CoreError::Sink("NFQUEUE session lock poisoned".into()))?;
+        if session.poisoned || self.shutdown.load(Ordering::Acquire) {
+            return Err(CoreError::Sink("NFQUEUE session is not active".into()));
+        }
+
+        let mut message = Self::take_pending(&mut session, meta)?;
+        message.set_verdict(Verdict::Drop);
+        Self::commit(&mut session, message)
+    }
+
+    fn inject_batch(&mut self, _batch: &SendBatch) -> Result<(), CoreError> {
+        Err(CoreError::Sink(
+            "Linux raw-packet batch sender is not implemented; refusing to silently discard generated packets".into(),
+        ))
+    }
+
+    fn recalc_checksums(
+        &mut self,
+        _packet: &mut [u8],
+        _meta: &mut CaptureMeta,
+        _which: ChecksumWhich,
+    ) -> Result<(), CoreError> {
+        Err(CoreError::Sink(
+            "Linux checksum recomputation is not implemented yet".into(),
+        ))
+    }
+}
+
+fn capture_meta(queue_num: u16, packet_id: u32, message: &Message) -> CaptureMeta {
+    let hook = message.get_hook();
+    let outbound = matches!(hook, NF_INET_LOCAL_OUT | NF_INET_POST_ROUTING);
+    let ipv6 = match message.get_hw_protocol() {
+        ETH_P_IP => false,
+        ETH_P_IPV6 => true,
+        _ => false,
+    };
+    let checksums_ready = message.is_checksum_ready();
+
+    CaptureMeta {
+        outbound,
+        ipv6,
+        ip_checksum_valid: checksums_ready,
+        tcp_checksum_valid: checksums_ready,
+        udp_checksum_valid: checksums_ready,
+        raw: RawAddr::Nfqueue {
+            queue_num,
+            packet_id,
+        },
+        ..CaptureMeta::default()
+    }
+}
