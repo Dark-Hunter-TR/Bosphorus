@@ -24,16 +24,7 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Test platform-independent engine
-        run: cargo test -p bosphorus-core
+        run: cargo test --workspace --locked
 
-      - name: Inspect generated Cargo lock delta
-        run: git diff -- Cargo.lock
-
-      - name: Test Linux platform integration
-        run: cargo test -p bosphorus-linux --locked
-
-      - name: Lint platform-independent engine
-        run: cargo clippy -p bosphorus-core --all-targets --locked -- -D warnings
-
-      - name: Lint Linux platform integration
-        run: cargo clippy -p bosphorus-linux --all-targets --locked -- -D warnings
+      - name: Lint workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
