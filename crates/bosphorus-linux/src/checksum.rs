@@ -1,6 +1,7 @@
 //! Checksum repair for packets emitted through Linux raw sockets or NFQUEUE.
 
-use bosphorus_core::{CaptureMeta, ChecksumWhich, CoreError, PacketView};
+use bosphorus_core::packet::PacketView;
+use bosphorus_core::{CaptureMeta, ChecksumWhich, CoreError};
 
 /// Recompute requested IPv4 and TCP/UDP checksums in-place.
 pub fn recalculate(
