@@ -389,7 +389,7 @@ impl PacketSink for NfQueueSink {
         }
         let sender = session.raw_sender.as_mut().expect("sender initialized");
         for item in &batch.items {
-            sender.send(&item.bytes)?;
+            sender.send(&item.bytes, &item.meta)?;
         }
         Ok(())
     }
