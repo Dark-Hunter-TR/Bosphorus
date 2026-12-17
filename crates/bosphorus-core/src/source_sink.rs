@@ -135,3 +135,31 @@ impl SendBatch {
         self.items.len()
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::RawAddr;
+
+    #[test]
+    fn backend_capture_tokens_are_distinct_and_default_is_empty() {
+        assert_eq!(RawAddr::default(), RawAddr::None);
+        assert_ne!(
+            RawAddr::WinDivert([0; 80]),
+            RawAddr::Nfqueue {
+                queue_num: 0,
+                packet_id: 0,
+            }
+        );
+        assert_ne!(
+            RawAddr::Nfqueue {
+                queue_num: 1,
+                packet_id: 42,
+            },
+            RawAddr::Nfqueue {
+                queue_num: 2,
+                packet_id: 42,
+            }
+        );
+    }
+}
