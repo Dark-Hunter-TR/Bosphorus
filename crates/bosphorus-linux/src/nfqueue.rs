@@ -218,6 +218,31 @@ impl PacketSource for NfQueueSource {
             ));
         }
 
+        // Queue::recv may have already pulled several netlink messages into
+        // its private buffer. Drain those too before unbinding, otherwise
+        // packets not yet handed to the engine would have no explicit verdict.
+        loop {
+            match session.queue.recv() {
+                Ok(mut message) => {
+                    message.set_verdict(Verdict::Drop);
+                    if let Err(error) = session.queue.verdict(message) {
+                        session.poisoned = true;
+                        return Err(CoreError::Source(format!(
+                            "queued packet drop during shutdown is ambiguous: {error}"
+                        )));
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    session.poisoned = true;
+                    return Err(CoreError::Source(format!(
+                        "failed to drain NFQUEUE during shutdown: {error}"
+                    )));
+                }
+            }
+        }
+
         let pending = std::mem::take(&mut session.pending);
         for (_, mut message) in pending {
             message.set_verdict(Verdict::Drop);
@@ -358,9 +383,13 @@ fn capture_meta_from_fields(
     hw_protocol: u16,
     hook: u8,
 ) -> Option<CaptureMeta> {
+    // Only hooks with unambiguous host-local direction are supported. FORWARD
+    // and POSTROUTING can represent routed traffic and need interface-aware
+    // policy before they can safely be classified.
     let outbound = match hook {
-        NF_INET_PRE_ROUTING | NF_INET_LOCAL_IN | NF_INET_FORWARD => false,
-        NF_INET_LOCAL_OUT | NF_INET_POST_ROUTING => true,
+        NF_INET_PRE_ROUTING | NF_INET_LOCAL_IN => false,
+        NF_INET_LOCAL_OUT => true,
+        NF_INET_FORWARD | NF_INET_POST_ROUTING => return None,
         _ => return None,
     };
     let ipv6 = match hw_protocol {
@@ -409,12 +438,14 @@ mod tests {
 
     #[test]
     fn known_ingress_hooks_are_not_marked_outbound() {
-        for hook in [NF_INET_PRE_ROUTING, NF_INET_LOCAL_IN, NF_INET_FORWARD] {
+        for hook in [NF_INET_PRE_ROUTING, NF_INET_LOCAL_IN] {
             let meta = capture_meta_from_fields(200, 7, ETH_P_IP, hook)
                 .expect("known IPv4 ingress packet");
             assert!(!meta.outbound);
             assert!(!meta.ipv6);
         }
+        assert!(capture_meta_from_fields(200, 7, ETH_P_IP, NF_INET_FORWARD).is_none());
+        assert!(capture_meta_from_fields(200, 7, ETH_P_IP, NF_INET_POST_ROUTING).is_none());
     }
 
     #[test]
