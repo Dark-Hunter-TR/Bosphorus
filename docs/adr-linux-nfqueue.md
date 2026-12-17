@@ -33,7 +33,7 @@ wrapper does not expose an owning close/drop path. It also introduces a
 system `libmnl` runtime/build dependency. It is not the preferred production
 boundary without a local RAII wrapper or upstream correction.
 
-### Preferred candidate: `nfq-updated` 0.2.6
+### Preferred candidate: `nfq` 0.2.6
 
 The crate communicates directly over Linux Netlink sockets, uses
 `OwnedFd` for descriptor ownership, and is dual-licensed MIT/Apache-2.0.
@@ -46,11 +46,10 @@ Its API provides:
 - mutable/replacement payload support
 - ACCEPT and DROP verdicts
 
-This dependency is now pinned as a Linux-only dependency. The workspace MSRV
-was raised from Rust 1.80 to 1.85 to satisfy its declared compiler requirement.
+This dependency is pinned as a Linux-only dependency. The workspace MSRV was
+raised from Rust 1.80 to 1.85 to satisfy its declared compiler requirement.
 The initial source/sink wrapper is implemented, but its parser, error paths,
-queue shutdown behavior, and exact-once semantics still require CI and runtime
-tests before production use.
+queue shutdown behavior, and exact-once semantics still require runtime tests.
 
 ## Backend design
 
@@ -63,8 +62,9 @@ tests before production use.
 3. A verdict send error is ambiguous. The session is poisoned and must not
    retry the same packet ID or issue a second verdict.
 4. The original packet verdict path and generated-packet raw sender are
-   separate. `inject_batch` must not consume or reuse an original NFQUEUE
-   token.
+   separate. `inject_batch` never consumes or reuses an original NFQUEUE token.
+   Generated packets use a separate raw IPv4/IPv6 socket marked with fwmark
+   `0x40000000` by default.
 5. Hook metadata determines direction. Unknown hooks are not guessed.
 6. GSO and checksum-not-ready metadata must be retained. GSO support stays
    disabled until the engine and sender can safely handle coalesced packets.
@@ -79,8 +79,9 @@ tests before production use.
       and ACCEPT/DROP/replacement-payload verdicts.
 - [ ] Validate exact-once behavior with unit, failure-injection, and namespace tests.
 - [ ] Add parser/unit tests and an isolated network-namespace integration test.
-- [ ] Implement a separate raw packet sender for generated batch items.
-- [ ] Implement checksum/offload policy and test IPv4/IPv6 TCP/UDP.
+- [x] Implement a separate marked raw packet sender for generated batch items.
+- [x] Implement basic IPv4/IPv6 TCP/UDP checksum repair.
+- [ ] Validate checksum/offload policy and fragment/extension-header edge cases.
 - [ ] Add nftables lifecycle management with rollback and safe cleanup.
 - [ ] Add Linux CLI/service wiring and distro packaging.
 
