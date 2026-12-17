@@ -114,6 +114,7 @@ jobs:
         run: |
           docker run --rm -e VERSION="${VERSION#linux-v}" -v "$PWD/packaging/arch:/pkg" -w /pkg archlinux:latest bash -lc '
             pacman -Syu --noconfirm --needed base-devel rust
+            sed -i "s/^pkgver=.*/pkgver=$VERSION/" PKGBUILD
             makepkg --syncdeps --noconfirm --asroot
           '
           cp packaging/arch/*.pkg.tar.zst dist/
