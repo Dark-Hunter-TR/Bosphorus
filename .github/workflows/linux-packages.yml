@@ -36,10 +36,12 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           VERSION="${VERSION#linux-v}"
-          mkdir -p dist/bosphorus-${VERSION}/usr/bin dist/bosphorus-${VERSION}/usr/lib/systemd/system dist/bosphorus-${VERSION}/usr/share/bosphorus
+          mkdir -p dist/bosphorus-${VERSION}/usr/bin dist/bosphorus-${VERSION}/usr/lib/systemd/system dist/bosphorus-${VERSION}/usr/share/bosphorus dist/bosphorus-${VERSION}/usr/libexec
           install -m755 target/release/bosphorus dist/bosphorus-${VERSION}/usr/bin/bosphorus
           install -m644 packaging/linux/bosphorus.service dist/bosphorus-${VERSION}/usr/lib/systemd/system/
           install -m644 packaging/linux/nftables.nft dist/bosphorus-${VERSION}/usr/share/bosphorus/
+          mkdir -p dist/bosphorus-${VERSION}/usr/libexec
+          install -m755 packaging/linux/bosphorus-firewall dist/bosphorus-${VERSION}/usr/libexec/bosphorus-firewall
           install -m644 LICENSE dist/bosphorus-${VERSION}/
           install -m644 docs/linux-support.md dist/bosphorus-${VERSION}/
           tar -C dist -czf dist/bosphorus-${VERSION}-linux-x86_64.tar.gz bosphorus-${VERSION}
@@ -54,6 +56,8 @@ jobs:
           install -m755 target/release/bosphorus "$ROOT/usr/bin/bosphorus"
           install -m644 packaging/linux/bosphorus.service "$ROOT/usr/lib/systemd/system/"
           install -m644 packaging/linux/nftables.nft "$ROOT/usr/share/bosphorus/"
+          mkdir -p "$ROOT/usr/libexec"
+          install -m755 packaging/linux/bosphorus-firewall "$ROOT/usr/libexec/bosphorus-firewall"
           cat > "$ROOT/DEBIAN/control" <<EOF
           Package: bosphorus
           Version: ${VERSION}
@@ -93,11 +97,13 @@ jobs:
           install -m755 "$PWD/target/release/bosphorus" %{buildroot}/usr/bin/bosphorus
           install -m644 "$PWD/packaging/linux/bosphorus.service" %{buildroot}/usr/lib/systemd/system/bosphorus.service
           install -m644 "$PWD/packaging/linux/nftables.nft" %{buildroot}/usr/share/bosphorus/nftables.nft
+          install -m755 "$PWD/packaging/linux/bosphorus-firewall" %{buildroot}/usr/libexec/bosphorus-firewall
 
           %files
           /usr/bin/bosphorus
           /usr/lib/systemd/system/bosphorus.service
           /usr/share/bosphorus/nftables.nft
+          /usr/libexec/bosphorus-firewall
           EOF
           rpmbuild --define "_topdir $TOP" -bb "$TOP/SPECS/bosphorus.spec"
           cp "$TOP"/RPMS/x86_64/*.rpm dist/
