@@ -261,6 +261,9 @@ impl PacketSource for NfQueueSource {
 
         if session.bound {
             let queue_num = session.queue_num;
+            // unbind() waits for a Netlink ACK, so restore blocking receive
+            // before issuing it.
+            session.queue.set_nonblocking(false);
             if let Err(error) = session.queue.unbind(queue_num) {
                 session.poisoned = true;
                 return Err(CoreError::Source(format!(
