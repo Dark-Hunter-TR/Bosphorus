@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   core:
     name: Core tests (Linux x86_64)
@@ -15,6 +18,18 @@ jobs:
 
       - name: Install Rust toolchain
         run: rustup show
+
+      - name: Regenerate and commit Cargo.lock
+        shell: bash
+        run: |
+          cargo generate-lockfile
+          if ! git diff --quiet -- Cargo.lock; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add Cargo.lock
+            git commit -m "build: regenerate Cargo.lock for NFQUEUE"
+            git push
+          fi
 
       - uses: Swatinem/rust-cache@v2
         with:
