@@ -1,6 +1,6 @@
 # ADR: Linux NFQUEUE backend
 
-- Status: Accepted for implementation evaluation
+- Status: Implementation started
 - Date: 2026-12-17
 - Scope: Linux packet capture and verdict transport
 
@@ -46,9 +46,11 @@ Its API provides:
 - mutable/replacement payload support
 - ACCEPT and DROP verdicts
 
-This is a candidate dependency, not yet integrated. Its parser, error paths,
-queue shutdown behavior, and exact version/MSRV compatibility must be tested
-before production use.
+This dependency is now pinned as a Linux-only dependency. The workspace MSRV
+was raised from Rust 1.80 to 1.85 to satisfy its declared compiler requirement.
+The initial source/sink wrapper is implemented, but its parser, error paths,
+queue shutdown behavior, and exact-once semantics still require CI and runtime
+tests before production use.
 
 ## Backend design
 
@@ -72,9 +74,10 @@ before production use.
 
 ## Milestones
 
-- [ ] Integrate and pin the selected crate; update Cargo.lock and Linux CI.
-- [ ] Implement queue session ownership, receive, pending-token tracking, and
-      exactly-once ACCEPT/DROP verdicts.
+- [x] Integrate and pin the selected crate; update Cargo.lock and workspace MSRV.
+- [x] Implement initial queue session ownership, receive, pending-token tracking,
+      and ACCEPT/DROP/replacement-payload verdicts.
+- [ ] Validate exact-once behavior with unit, failure-injection, and namespace tests.
 - [ ] Add parser/unit tests and an isolated network-namespace integration test.
 - [ ] Implement a separate raw packet sender for generated batch items.
 - [ ] Implement checksum/offload policy and test IPv4/IPv6 TCP/UDP.
