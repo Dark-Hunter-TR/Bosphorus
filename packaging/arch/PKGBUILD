@@ -7,11 +7,12 @@ url="https://github.com/Dark-Hunter-TR/Bosphorus"
 license=('Apache-2.0')
 depends=('glibc' 'nftables' 'systemd')
 optdepends=('linux: NFQUEUE and nftables kernel support')
-source=("Bosphorus-linux-v${pkgver}.tar.gz::https://github.com/Dark-Hunter-TR/Bosphorus/archive/refs/tags/linux-v${pkgver}.tar.gz")
+_tagver="${pkgver//_/-}"
+source=("Bosphorus-linux-v${_tagver}.tar.gz::https://github.com/Dark-Hunter-TR/Bosphorus/archive/refs/tags/linux-v${_tagver}.tar.gz")
 sha256sums=('SKIP')
 
 build() {
-  cd "${srcdir}/Bosphorus-linux-v${pkgver}"
+  cd "${srcdir}/Bosphorus-linux-v${_tagver}"
   cargo build --manifest-path crates/bosphorus-linux-cli/Cargo.toml --features linux-runtime --release --locked
 }
 
