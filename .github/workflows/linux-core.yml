@@ -8,16 +8,23 @@ on:
 
 jobs:
   core:
-    name: Resolve NFQUEUE lockfile (temporary)
+    name: Core tests (Linux x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Install Rust toolchain
         run: rustup show
-      - name: Generate authoritative Cargo.lock
-        run: cargo generate-lockfile
-      - uses: actions/upload-artifact@v4
+
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: generated-cargo-lock
-          path: Cargo.lock
-          if-no-files-found: error
+          workspaces: ". -> target"
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Test platform-independent engine
+        run: cargo test --workspace --locked
+
+      - name: Lint workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
