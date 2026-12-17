@@ -10,4 +10,3 @@ publish = false
 
 [target.'cfg(target_os = "linux")'.dependencies]
 bosphorus-core = { path = "../bosphorus-core" }
-nfq-updated = "=0.2.6"
