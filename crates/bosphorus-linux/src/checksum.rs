@@ -74,11 +74,7 @@ pub fn recalculate(
 
         packet[checksum_at] = 0;
         packet[checksum_at + 1] = 0;
-        let mut pseudo = Vec::with_capacity(if ipv6 {
-            40 + l4_len
-        } else {
-            12 + l4_len
-        });
+        let mut pseudo = Vec::with_capacity(if ipv6 { 40 + l4_len } else { 12 + l4_len });
         if ipv6 {
             pseudo.extend_from_slice(&packet[8..40]);
             pseudo.extend_from_slice(&(l4_len as u32).to_be_bytes());
