@@ -105,7 +105,7 @@ impl PacketSink for WinDivertSink {
         calc_checksums(packet, Some(&mut addr), flags)
             .map_err(|e| CoreError::Sink(e.to_string()))?;
 
-        meta.raw = RawAddr(addr.to_bytes());
+        meta.raw = RawAddr::WinDivert(addr.to_bytes());
         meta.ip_checksum_valid = addr.ip_checksum_valid();
         meta.tcp_checksum_valid = addr.tcp_checksum_valid();
         meta.udp_checksum_valid = addr.udp_checksum_valid();
