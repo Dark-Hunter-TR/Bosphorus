@@ -25,11 +25,11 @@ jobs:
       - name: Validate Linux runtime
         run: |
           cargo fmt --all --check
-          cargo test -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --locked
-          cargo clippy -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --all-targets --locked -- -D warnings
+          cargo test -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --locked
+          cargo clippy -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --all-targets --locked -- -D warnings
 
       - name: Build Linux runtime
-        run: cargo build -p bosphorus-linux-cli --release --locked
+        run: cargo build -p bosphorus-linux-cli --features linux-runtime --release --locked
 
       - name: Prepare portable archive
         env:
