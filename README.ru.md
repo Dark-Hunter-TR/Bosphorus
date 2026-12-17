@@ -35,6 +35,7 @@ Bosphorus следит за вашими исходящими HTTPS-соедин
 - [Требования](#требования)
 - [Сборка из исходников](#сборка-из-исходников)
 - [Выпуск сборки](#выпуск-сборки)
+- [Установка Linux](#установка-linux)
 - [Использование из командной строки](#использование-из-командной-строки)
 - [Запуск как службы Windows](#запуск-как-службы-windows)
 - [Файлы, папки и журналы](#файлы-папки-и-журналы)
@@ -335,48 +336,59 @@ Bosphorus определяет стек сервера по TTL его `SYN`+`AC
 
 ## Структура проекта
 
-Cargo workspace из трёх крейтов:
+Cargo workspace состоит из пяти крейтов:
 
 | Крейт | Роль |
 |---|---|
-| `bosphorus-core` | Движок: разбор пакетов, отслеживание соединений, модель стратегий, генератор сетки, планировщик discovery, хранение состояния по сетям. Не зависит от платформы — никакой зависимости от WinDivert или Windows API. |
-| `bosphorus-divert` | Тонкая, без выделений памяти, безопасная обёртка вокруг WinDivert 2.2. |
-| `bosphorus-cli` | Бинарник `bosphorus`. Связывает бэкенд WinDivert с ядром движка, добавляет хост службы Windows, вычисление ключа сети, отслеживание смены маршрута, логирование и переведённый каталог сообщений CLI. |
+| `bosphorus-core` | Общий движок: разбор пакетов, отслеживание соединений, генерация стратегий, обнаружение и хранение профилей по сетям. |
+| `bosphorus-divert` | Тонкая безопасная обёртка вокруг WinDivert 2.2 для Windows. |
+| `bosphorus-cli` | Приложение Windows `bosphorus.exe`, бэкенд WinDivert, служба Windows и CLI. |
+| `bosphorus-linux` | Определение сетевой идентичности и отслеживание маршрутов Linux, захват пакетов NFQUEUE, вердикты, отправка помеченных raw-пакетов и исправление контрольных сумм. |
+| `bosphorus-linux-cli` | Среда выполнения Linux `bosphorus`: связывает NFQUEUE с общим движком, сохраняет профили, отслеживает маршруты и поддерживает systemd. |
 
 ## Требования
 
-- **Windows x64.**
-- **Права администратора** для всего, что открывает драйвер WinDivert
-  (`--engine`, `--selftest`, `--passthru`, `--observe`, `service install`).
-  `--check-filters`, `--discovery-demo`, `--mem-bench` и `service status` не
-  требуют повышения прав.
-- **Драйвер WinDivert 2.2.2 должен загружаться.** HVCI/Memory Integrity,
-  Smart App Control или политика WDAC могут молча заблокировать при загрузке
-  системы драйвер, который в их глазах не подписан. `service install`
-  проверяет загрузку драйвера перед регистрацией службы и отказывает (либо
-  предупреждает, с `--force`), если это не удаётся.
-- **Стабильный путь установки.** WinDivert регистрирует свой драйвер оттуда,
-  где находится `bosphorus.exe`; перемещение исполняемого файла позже ломает
-  и службу, и драйвер вместе с ней. Держите его в постоянном месте, либо
-  используйте `service install --install-dir`.
-- **Rust (stable, 1.80 или новее)** с целью `x86_64-pc-windows-msvc`, для
-  сборки из исходников.
+### Windows
 
+- **Windows x64.**
+- **Права администратора** для команд, открывающих драйвер WinDivert
+  (`--engine`, `--selftest`, `--passthru`, `--observe` и
+  `service install`). Диагностические команды, например
+  `--check-filters`, `--discovery-demo`, `--mem-bench` и
+  `service status`, не требуют повышения прав.
+- **Драйвер WinDivert 2.2.2 должен загружаться.** HVCI/Memory Integrity,
+  Smart App Control или политика WDAC могут блокировать драйвер, который
+  система считает неподписанным. Установщик службы проверяет возможность
+  загрузки драйвера до регистрации службы.
+- **Постоянный путь установки.** WinDivert регистрирует драйвер из каталога,
+  где находится `bosphorus.exe`; последующее перемещение файла может
+  нарушить работу службы. Используйте постоянный каталог или
+  `service install --install-dir`.
+- Для сборки из исходников требуется **Rust stable** с целью
+  `x86_64-pc-windows-msvc`.
+
+### Linux (экспериментальная поддержка)
+
+- **Linux x86_64** с поддержкой Netfilter NFQUEUE (`nfnetlink_queue`) и
+  nftables (`nf_tables`) в ядре.
+- Для установки пакета требуются **systemd, nftables и пакетный менеджер**
+  соответствующего дистрибутива.
+- Для привязки к NFQUEUE и работы с raw-сокетами нужны root или необходимые
+  capabilities (`CAP_NET_ADMIN` и `CAP_NET_RAW`).
+- Поддержка Linux пока не считается готовой для эксплуатации в production.
+  Актуальные ограничения описаны в [заметках о поддержке Linux](docs/linux-support.md).
 ## Сборка из исходников
 
-> **Нет под рукой машины с Windows?** Каждый push в `main`, каждый pull
-> request и каждый ручной запуск workflow [`build`](../../actions/workflows/build.yml)
-> компилирует `bosphorus.exe` на размещённом GitHub Windows-раннере и
-> загружает его — вместе с `WinDivert.dll` и `WinDivert64.sys` — как
-> скачиваемый артефакт workflow. Откройте страницу **Summary** последнего
-> зелёного запуска и заберите `bosphorus-windows-x64` в разделе
-> **Artifacts**. Локальный набор инструментов Rust или загрузка WinDivert не
-> требуются. Чтобы собрать *конкретную версию*, см.
+> **Нет доступа к компьютеру с Windows?** Push в `main`, pull request и
+> ручные запуски [workflow сборки](.github/workflows/build.yml) собирают
+> Windows-бинарник на GitHub Actions. Скачайте артефакт со страницы
+> **Summary** соответствующего запуска. Для конкретной версии см.
 > [выпуск сборки](#выпуск-сборки).
 
-1. **Получите бинарники WinDivert 2.2.2.** Скачайте официальный
-   `WinDivert-2.2.2-A.zip` из релиза v2.2.2 `basil00/WinDivert` и распакуйте
-   так, чтобы существовал этот путь:
+1. **Получите файлы WinDivert 2.2.2.** Скачайте официальный
+   `WinDivert-2.2.2-A.zip` из
+   [релиза WinDivert v2.2.2](https://github.com/basil00/WinDivert/releases/tag/v2.2.2)
+   и распакуйте его так, чтобы появились файлы:
 
    ```
    assets/WinDivert-2.2.2-A/x64/WinDivert.dll
@@ -384,53 +396,151 @@ Cargo workspace из трёх крейтов:
    assets/WinDivert-2.2.2-A/x64/WinDivert.lib
    ```
 
-   `assets/` в git-ignore. `.cargo/config.toml` уже указывает
-   `WINDIVERT_PATH` на эту папку как путь относительно корня workspace;
-   переключите на абсолютный путь, если ваш Cargo достаточно старый, чтобы
-   неверно его обрабатывать.
+   Каталог `assets/` исключён из Git. Файл `.cargo/config.toml` указывает
+   `WINDIVERT_PATH` на этот каталог относительно корня workspace.
 
-2. **Сборка.**
+2. **Соберите и протестируйте в Windows.**
 
    ```powershell
-   cargo build --release                 # повседневная оптимизированная сборка
-   cargo build --profile release-dist    # поставляемый артефакт: полный LTO, без символов
+   cargo build --release
+   cargo build --profile release-dist
+   cargo test
    ```
 
-3. **Тесты.**
+### Сборка среды выполнения Linux
 
-   ```powershell
-   cargo test                            # модульные и интеграционные тесты, без повышения прав
-   ```
+В Linux файлы WinDivert не нужны. Установите стабильный Rust toolchain и
+выполните:
 
+```bash
+cargo fmt --all --check
+cargo test -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --locked
+cargo clippy -p bosphorus-core -p bosphorus-linux -p bosphorus-linux-cli --features linux-runtime --all-targets --locked -- -D warnings
+cargo build -p bosphorus-linux-cli --features linux-runtime --release --locked
+```
+
+Исполняемый файл будет создан в `target/release/bosphorus`. Среде
+выполнения Linux нужны правила nftables, направляющие локальный трафик в
+NFQUEUE. Пакетная служба systemd управляет собственной таблицей Bosphorus.
 ## Выпуск сборки
 
-Версии задаются вручную, по одному крейту за раз, из workflow
-[`manual build`](../../actions/workflows/manual-build.yml) — **Run workflow**,
-заполните только те крейты, которые изменились, остальные оставьте пустыми.
+Версии задаются отдельно для каждого крейта в
+[workflow ручной сборки](.github/workflows/manual-build.yml). Выберите
+**Run workflow**, укажите версии только изменённых крейтов, остальные поля
+оставьте пустыми.
 
-| Крейт | Что это | Когда повышать |
+| Крейт | Назначение | Когда повышать версию |
 |---|---|---|
-| `bosphorus-core` | Движок: отслеживание соединений, обнаружение, стратегии, хранение. | Изменилось поведение обнаружения или обхода. |
-| `bosphorus-divert` | Обёртка вокруг WinDivert. | Изменился слой захвата/инжекции. |
-| `bosphorus-cli` | Сам `bosphorus.exe`. **Даёт имя релизу.** | Всё, что заметит пользователь бинарника. |
+| `bosphorus-core` | Общий движок обработки пакетов и обнаружения. | Меняется обнаружение или поведение обхода. |
+| `bosphorus-divert` | Бэкенд WinDivert для Windows. | Меняется слой захвата/инъекции Windows. |
+| `bosphorus-cli` | Приложение Windows; определяет версию Windows-релиза. | Меняется CLI или служба Windows. |
+| `bosphorus-linux` | Сетевой бэкенд Linux и NFQUEUE. | Меняется захват пакетов, вердикты, маршруты или повторная отправка в Linux. |
+| `bosphorus-linux-cli` | Среда выполнения и CLI Linux. | Меняется runtime, служба или команды Linux. |
 
-Пустое поле означает, что крейт сохраняет свой текущий номер: исправление,
-затрагивающее только движок, может выйти как core `0.2.0`, пока бинарник
-остаётся `0.1.0`. `bosphorus.exe --version` печатает обе версии, так что по
-отчёту об ошибке видно, какой движок внутри какой сборки.
+В workflow есть отдельные поля версий для `bosphorus-linux` и
+`bosphorus-linux-cli`. Пустые поля сохраняют текущие версии. Режим
+`test` собирает артефакты Windows и Linux без коммита и тегирования.
+Режим `release` коммитит изменения версий, создаёт тег Windows-релиза
+по версии `bosphorus-cli` и прикрепляет артефакты обеих платформ к GitHub
+Release.
 
-**Mode** определяет, чего стоит запуск:
+Пакеты для дистрибутивов Linux публикуются отдельно workflow
+[Linux packages](.github/workflows/linux-packages.yml) при отправке тега
+`linux-vX.Y.Z`. Он создаёт x86_64-пакеты для Arch-, Debian- и RPM-систем,
+а также переносимый tar-архив. Ручной запуск загружает тестовые пакеты как
+workflow artifact.
 
-- **`test`** — собирает, прогоняет тесты и оставляет скачиваемый артефакт,
-  названный по версиям и коммиту. Ничего не коммитится, не тегируется и не
-  публикуется, так что версию можно попробовать, не потратив её.
-- **`release`** — делает всё то же самое, затем коммитит изменения версий,
-  ставит тег `v<версия bosphorus-cli>` и публикует GitHub Release. Запуск не
-  начнётся, если такой тег уже есть, так что релиз всегда получает свежий
-  номер.
+Версии могут только увеличиваться: workflow отклоняет значение ниже
+текущей версии в манифесте крейта.
 
-Версии двигаются только вперёд: workflow отклонит номер ниже того, который
-крейт уже несёт.
+## Установка Linux
+
+<badge>Экспериментальная</badge>
+
+Поддержка Linux пока экспериментальная и предназначена для x86_64.
+Перед установкой временно остановите другие инструменты перехвата пакетов,
+которые могут устанавливать пересекающиеся правила firewall. Bosphorus
+управляет только собственной таблицей nftables `inet bosphorus` и не
+очищает другие таблицы или правила.
+
+### Загрузка пакета
+
+Откройте страницу
+[Bosphorus Releases](https://github.com/Dark-Hunter-TR/Bosphorus/releases)
+и скачайте пакет для своего дистрибутива. Чтобы проверить последнюю версию
+ветки без публикации релиза, скачайте artifact успешного запуска workflow
+[Linux packages](.github/workflows/linux-packages.yml).
+
+### Установка
+
+**Arch Linux, CachyOS и EndeavourOS**
+
+```bash
+sudo pacman -U ./bosphorus-*.pkg.tar.zst
+```
+
+**Debian, Ubuntu и Linux Mint**
+
+```bash
+sudo apt install ./bosphorus_*_amd64.deb
+```
+
+**Fedora и совместимые RPM-дистрибутивы**
+
+```bash
+sudo dnf install ./bosphorus-*.rpm
+```
+
+### Запуск службы
+
+Пакет устанавливает исполняемый файл, unit systemd, правила nftables и
+вспомогательный firewall-скрипт. Включите и запустите службу:
+
+```bash
+sudo systemctl enable --now bosphorus
+```
+
+Проверьте состояние, журналы и версию:
+
+```bash
+systemctl status bosphorus
+journalctl -u bosphorus -b
+bosphorus --version
+```
+
+Перед запуском runtime служба загружает собственную таблицу nftables и
+удаляет её при остановке. Она отказывается заменять существующую таблицу
+без маркера владения Bosphorus. Не очищайте firewall вручную для установки
+или удаления программы.
+
+### Остановка и удаление
+
+Перед удалением пакета остановите и отключите службу:
+
+```bash
+sudo systemctl disable --now bosphorus
+```
+
+Затем удалите пакет через менеджер пакетов:
+
+```bash
+# Arch Linux, CachyOS, EndeavourOS
+sudo pacman -Rns bosphorus
+
+# Debian, Ubuntu, Linux Mint
+sudo apt remove bosphorus
+
+# Fedora
+sudo dnf remove bosphorus
+```
+
+### Текущие ограничения
+
+Путь обработки пакетов и упаковка Linux всё ещё проходят проверку.
+Интеграционные тесты в network namespace, тесты отката firewall и проверки
+checksum offload и других крайних случаев ещё не завершены. Не считайте
+Linux-версию готовой для production. Подробности см. в
+[docs/linux-support.md](docs/linux-support.md).
 
 ## Использование из командной строки
 
