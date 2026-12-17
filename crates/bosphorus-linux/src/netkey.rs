@@ -65,11 +65,7 @@ fn subnet_for(routes: &[Route], interface: &str) -> Option<String> {
         .max_by_key(|route| prefix_len(route.mask))
         .and_then(|route| {
             let prefix = prefix_len(route.mask)?;
-            Some(format!(
-                "{}/{}",
-                network(route.destination, prefix),
-                prefix
-            ))
+            Some(format!("{}/{}", network(route.destination, prefix), prefix))
         })
 }
 
@@ -199,7 +195,10 @@ mod tests {
             },
         ];
 
-        assert_eq!(subnet_for(&routes, "enp3s0").as_deref(), Some("192.168.1.0/24"));
+        assert_eq!(
+            subnet_for(&routes, "enp3s0").as_deref(),
+            Some("192.168.1.0/24")
+        );
     }
 
     #[test]
