@@ -184,7 +184,7 @@ fn run_service(arguments: Vec<OsString>) -> anyhow::Result<()> {
             std::thread::spawn(move || {
                 while !stop.is_stopped() {
                     engine.tick(Instant::now());
-                    std::thread::sleep(Duration::from_millis(500));
+                    std::thread::sleep(Duration::from_millis(250));
                 }
             });
         }
