@@ -541,15 +541,30 @@ impl Scheduler {
                             .and_then(|sid| ts.scores.get(&sid))
                             .map(|s| s.strategy.describe())
                             .unwrap_or_default();
-                        let was_passthrough = ts.active.is_none();
+                        let failed_strategy = ts.active;
+                        let was_passthrough = failed_strategy.is_none();
                         ts.phase = if was_passthrough {
                             NetPhase::Probe
                         } else {
                             NetPhase::Discover
                         };
                         ts.active = None;
-                        ts.reset_evidence();
-                        ts.compact(); // active = None -> drops every stale score
+
+                        if let Some(failed_id) = failed_strategy {
+                            // Keep the just-demoted strategy out of the next sweep.
+                            ts.rule_out(failed_id, now);
+                            ts.scores.clear();
+                            ts.scores.shrink_to_fit();
+                            ts.in_flight.clear();
+                            ts.seeded.clear();
+                            ts.exhausted_attempts = 0;
+                            ts.consecutive_failure = 0;
+                            ts.probation = false;
+                        } else {
+                            // Passthrough had no strategy to exclude.
+                            ts.reset_evidence();
+                        }
+                        ts.compact();
                         DiscoveryEvent::Demoted { strategy }
                     } else {
                         DiscoveryEvent::ActiveFailure {
@@ -686,7 +701,10 @@ mod tests {
             }
         }
         assert_eq!(ts.phase, NetPhase::Discover);
-        assert!(ts.tried.is_empty(), "demote clears tried for a fresh sweep");
+        assert!(
+            ts.tried.contains(&id1),
+            "demotion keeps the failed active strategy excluded from the next sweep"
+        );
     }
 
     #[test]
@@ -1044,7 +1062,10 @@ mod tests {
             ts.scores.is_empty(),
             "demote wipes the score map for a fresh sweep"
         );
-        assert!(ts.tried.is_empty());
+        assert!(
+            ts.tried.contains(&a0.id.unwrap()),
+            "demotion keeps the failed active strategy excluded"
+        );
     }
 
     #[test]
@@ -1203,7 +1224,42 @@ mod tests {
         }
         assert!(matches!(last, DiscoveryEvent::Demoted { .. }));
         assert_eq!(ts.phase, NetPhase::Discover);
-        assert!(ts.tried.is_empty(), "demote clears the sweep");
+        assert!(
+            ts.tried.contains(&seed),
+            "demotion keeps the failed seeded strategy excluded"
+        );
+    }
+
+    #[test]
+    fn demoted_active_strategy_is_not_retried_before_an_alternative() {
+        let g = tiny_gen_n(&[2, 3, 4]);
+        let s = sched();
+        let t = now();
+        let mut ts = TargetState::new("changing.example".into(), t);
+
+        s.assign(&mut ts, &g, t);
+        s.record(&mut ts, &g, None, FlowOutcome::DpiReset, t);
+        let first = s.assign(&mut ts, &g, t).id.unwrap();
+        s.record(&mut ts, &g, Some(first), FlowOutcome::Success, t);
+        s.record(&mut ts, &g, Some(first), FlowOutcome::Success, t);
+        assert_eq!(ts.active, Some(first));
+
+        for _ in 0..s.tuning.demote_after_failure {
+            s.record(&mut ts, &g, Some(first), FlowOutcome::DpiReset, t);
+        }
+        assert_eq!(ts.phase, NetPhase::Discover);
+        assert!(ts.tried.contains(&first));
+
+        let fallback = s.assign(&mut ts, &g, t);
+        assert_ne!(
+            fallback.id,
+            Some(first),
+            "fallback must not reuse the failed active strategy"
+        );
+        assert!(
+            fallback.id.is_some(),
+            "an untried alternative is available immediately"
+        );
     }
 
     // ---- consecutive-success is per-candidate, not per-target ---------------
