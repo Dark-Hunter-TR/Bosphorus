@@ -756,7 +756,7 @@ pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
         std::thread::spawn(move || {
             while !stop.is_stopped() {
                 engine.tick(std::time::Instant::now());
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(Duration::from_millis(250));
             }
         });
     }
