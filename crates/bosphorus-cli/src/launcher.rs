@@ -593,7 +593,7 @@ fn item_label(item: MenuItem, lang: i18n::Lang) -> String {
         MenuItem::ToggleLang => format!(
             "{}: {}",
             i18n::t(Msg::MenuLanguage),
-            lang_code(lang).to_uppercase()
+            bosphorus_ui::i18n::uppercase(lang_code(lang))
         ),
         MenuItem::Quit => i18n::t(Msg::MenuQuit).to_string(),
     }

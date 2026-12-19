@@ -20,11 +20,35 @@ pub fn set(lang: Lang) {
     CURRENT.store(lang as u8, Ordering::Relaxed);
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_LANG: std::cell::Cell<Option<Lang>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn get() -> Lang {
+    #[cfg(test)]
+    if let Some(lang) = TEST_LANG.with(|c| c.get()) {
+        return lang;
+    }
     match CURRENT.load(Ordering::Relaxed) {
         1 => Lang::Tr,
         _ => Lang::En,
     }
+}
+
+/// Run a test body with a per-thread language override so both-language
+/// snapshot tests stay safe under parallel test execution.
+#[cfg(test)]
+pub fn with_test_lang<R>(lang: Lang, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Lang>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_LANG.with(|c| c.set(self.0));
+        }
+    }
+    let prev = TEST_LANG.with(|c| c.replace(Some(lang)));
+    let _restore = Restore(prev);
+    f()
 }
 
 pub fn parse(value: &str) -> Option<Lang> {
@@ -40,6 +64,33 @@ pub fn lang_code(lang: Lang) -> &'static str {
         Lang::En => "en",
         Lang::Tr => "tr",
     }
+}
+
+/// Locale-aware uppercase conversion for badges and state labels. Turkish
+/// maps `i` to `İ` and `ı` to `I` instead of the default Unicode mapping.
+pub fn uppercase_for(lang: Lang, input: &str) -> String {
+    match lang {
+        Lang::En => input.to_uppercase(),
+        Lang::Tr => {
+            let mut out = String::with_capacity(input.len());
+            for c in input.chars() {
+                match c {
+                    'i' => out.push('İ'),
+                    'ı' => out.push('I'),
+                    _ => {
+                        for u in c.to_uppercase() {
+                            out.push(u);
+                        }
+                    }
+                }
+            }
+            out
+        }
+    }
+}
+
+pub fn uppercase(input: &str) -> String {
+    uppercase_for(get(), input)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +197,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, HeaderLiveEngine) => "LIVE ENGINE",
         (Tr, HeaderLiveEngine) => "CANLI MOTOR",
         (En, HeaderElevationNeeded) => "ELEVATION NEEDED",
-        (Tr, HeaderElevationNeeded) => "YÖNETİCİ GEREKLİ",
+        (Tr, HeaderElevationNeeded) => "YÖNETİCİ İZNİ GEREKLİ",
         (En, HeaderSavedProfiles) => "SAVED PROFILES",
         (Tr, HeaderSavedProfiles) => "KAYITLI PROFİLLER",
         (En, ModeForced) => "forced",
@@ -162,9 +213,9 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, TerminalTooSmall) => "Terminal too small.",
         (Tr, TerminalTooSmall) => "Terminal çok küçük.",
         (En, SidebarTitle) => "ISPs & Networks",
-        (Tr, SidebarTitle) => "ISS'ler ve Ağlar",
+        (Tr, SidebarTitle) => "İSS'ler ve Ağlar",
         (En, NoIspTitle) => "No ISP profiles yet",
-        (Tr, NoIspTitle) => "Henüz ISS profili yok",
+        (Tr, NoIspTitle) => "Henüz İSS profili yok",
         (En, NoIspHelp) => {
             "Run the engine or service and browse a blocked site; learned networks appear here."
         }
@@ -174,11 +225,11 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, BadgeDetected) => "detected",
         (Tr, BadgeDetected) => "tespit edildi",
         (En, BadgeFallback) => "fallback",
-        (Tr, BadgeFallback) => "yedek",
+        (Tr, BadgeFallback) => "varsayılan",
         (En, ProfilesTitle) => "Profiles",
         (Tr, ProfilesTitle) => "Profiller",
         (En, NoDataTitle) => "No ISP profile data available",
-        (Tr, NoDataTitle) => "Kullanılabilir ISS profil verisi yok",
+        (Tr, NoDataTitle) => "Kullanılabilir İSS profil verisi yok",
         (En, NoDataHelp) => {
             "Bosphorus stores one discovery profile per network. Once the engine learns a working strategy, the network and its per-site results appear here."
         }
@@ -188,15 +239,15 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, ProfileStoresTitle) => "Profile stores:",
         (Tr, ProfileStoresTitle) => "Profil depoları:",
         (En, OverviewTitle) => "ISP overview",
-        (Tr, OverviewTitle) => "ISS genel bakış",
+        (Tr, OverviewTitle) => "İSS genel bakış",
         (En, DetectedLabel) => "detected label",
         (Tr, DetectedLabel) => "tespit edilen etiket",
         (En, NetworkFallbackLabel) => "network fallback",
-        (Tr, NetworkFallbackLabel) => "ağ yedeği",
+        (Tr, NetworkFallbackLabel) => "varsayılan ağ etiketi",
         (En, LookupDisabledDetail) => "display-label lookup disabled by setting/flag",
         (Tr, LookupDisabledDetail) => "görünen ad araması ayar/bayrak ile kapatıldı",
         (En, LookupFailedDetail) => "ISP label lookup failed; showing network fallback",
-        (Tr, LookupFailedDetail) => "ISS adı araması başarısız; ağ yedeği gösteriliyor",
+        (Tr, LookupFailedDetail) => "İSS adı araması başarısız; varsayılan ağ etiketi gösteriliyor",
         (En, NetworkFingerprintDetail) => "display label comes from the network fingerprint",
         (Tr, NetworkFingerprintDetail) => "görünen ad ağ parmak izinden geliyor",
         (En, ProfileNotWritten) => "(profile file not written yet)",
@@ -206,7 +257,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, SitesTitle) => "Sites",
         (Tr, SitesTitle) => "Siteler",
         (En, NoSitesTitle) => "No sites learned yet for this ISP.",
-        (Tr, NoSitesTitle) => "Bu ISS için henüz site öğrenilmedi.",
+        (Tr, NoSitesTitle) => "Bu İSS için henüz site öğrenilmedi.",
         (En, NoSitesHelp) => {
             "Browse a blocked site through this network. Bosphorus probes it, finds a working strategy and records the result here."
         }
@@ -214,9 +265,9 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
             "Bu ağ üzerinden engelli bir siteye gidin. Bosphorus siteyi yoklar, çalışan bir strateji bulur ve sonucu buraya kaydeder."
         }
         (En, NoSitesHint) => "Profile files for this ISP are listed above.",
-        (Tr, NoSitesHint) => "Bu ISS'nin profil dosyaları yukarıda listelenir.",
+        (Tr, NoSitesHint) => "Bu İSS'nin profil dosyaları yukarıda listelenir.",
         (En, ColHost) => "HOST",
-        (Tr, ColHost) => "SUNUCU",
+        (Tr, ColHost) => "ALAN ADI",
         (En, ColStatus) => "STATUS",
         (Tr, ColStatus) => "DURUM",
         (En, ColStrategy) => "STRATEGY",
@@ -226,7 +277,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, ColVerified) => "VERIFIED",
         (Tr, ColVerified) => "DOĞRULAMA",
         (En, ColOkTrial) => "OK/TRIAL",
-        (Tr, ColOkTrial) => "OK/DENEME",
+        (Tr, ColOkTrial) => "BAŞARI/DENEME",
         (En, LogsScopeAll) => "all logs",
         (Tr, LogsScopeAll) => "tüm günlükler",
         (En, NoRuntimeLogs) => "No runtime log lines yet.",
@@ -237,7 +288,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
             "Live logs require a service IPC connection (press E to request elevation)."
         }
         (Tr, LogsNeedElevation) => {
-            "Canlı günlükler için servis IPC bağlantısı gerekir (yükseltme için E'ye basın)."
+            "Canlı günlükler için servis IPC bağlantısı gerekir (yönetici izni için E'ye basın)."
         }
         (En, NoLiveLogs) => {
             "No live engine logs available. Start the engine or service to stream logs."
@@ -249,7 +300,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
             " Up/Down move  Tab pane  Enter open  Esc back  a logs  E elevate  r refresh  ? help  q quit "
         }
         (Tr, FooterKeys) => {
-            " Yukarı/Aşağı gez  Tab bölme  Enter aç  Esc geri  a günlük  E yükselt  r yenile  ? yardım  q çık "
+            " Yukarı/Aşağı gez  Tab bölme  Enter aç  Esc geri  a günlük  E yönetici izni  r yenile  ? yardım  q çık "
         }
         (En, HelpTitle) => "Keyboard & mouse",
         (Tr, HelpTitle) => "Klavye ve fare",
@@ -258,15 +309,15 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, HelpMove) => "  Up/Down or j/k     move selection / scroll logs",
         (Tr, HelpMove) => "  Yukarı/Aşağı veya j/k  seçimi taşı / günlükleri kaydır",
         (En, HelpTab) => "  Tab / Shift-Tab    switch pane: ISPs -> Sites -> Logs",
-        (Tr, HelpTab) => "  Tab / Shift-Tab    bölme değiştir: ISS'ler -> Siteler -> Günlükler",
+        (Tr, HelpTab) => "  Tab / Shift-Tab    bölme değiştir: İSS'ler -> Siteler -> Günlükler",
         (En, HelpEnter) => "  Enter              open ISP detail / focus next pane",
-        (Tr, HelpEnter) => "  Enter              ISS detayını aç / sonraki bölmeye geç",
+        (Tr, HelpEnter) => "  Enter              İSS detayını aç / sonraki bölmeye geç",
         (En, HelpEsc) => "  Esc                back to ISP list",
-        (Tr, HelpEsc) => "  Esc                ISS listesine dön",
+        (Tr, HelpEsc) => "  Esc                İSS listesine dön",
         (En, HelpPage) => "  PgUp/PgDn Home/End move by page / jump",
         (Tr, HelpPage) => "  PgUp/PgDn Home/End sayfa sayfa taşı / başa-sona git",
         (En, HelpMouse) => "  Mouse              click ISP or site row, wheel scrolls",
-        (Tr, HelpMouse) => "  Fare               ISS veya site satırına tıkla, tekerlekle kaydır",
+        (Tr, HelpMouse) => "  Fare               İSS veya site satırına tıkla, tekerlekle kaydır",
         (En, HelpSectionActions) => "Actions",
         (Tr, HelpSectionActions) => "Eylemler",
         (En, HelpLogs) => "  a                  logs: selected site / all logs",
@@ -280,27 +331,27 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, HelpSectionNotes) => "Viewer notes",
         (Tr, HelpSectionNotes) => "Görüntüleyici notları",
         (En, HelpNoteLabels) => "  Detected ISP labels are cached display metadata only.",
-        (Tr, HelpNoteLabels) => "  Tespit edilen ISS adları yalnızca önbelleğe alınmış görünen addır.",
+        (Tr, HelpNoteLabels) => "  Tespit edilen İSS adları yalnızca önbelleğe alınmış görünen addır.",
         (En, HelpNoteFallback) => "  Fallback labels come from the network fingerprint.",
-        (Tr, HelpNoteFallback) => "  Yedek adlar ağ parmak izinden gelir.",
+        (Tr, HelpNoteFallback) => "  Varsayılan etiketler ağ parmak izinden gelir.",
         (En, HelpNoteOldProfiles) => "  Old profiles without provenance show 'unknown'.",
         (Tr, HelpNoteOldProfiles) => "  Kökeni olmayan eski profiller 'bilinmiyor' gösterir.",
         (En, HelpClose) => "Press Esc to close",
         (Tr, HelpClose) => "Kapatmak için Esc'ye basın",
         (En, PlainNoIsps) => "No ISP profiles found. No sites learned yet.",
-        (Tr, PlainNoIsps) => "ISS profili bulunamadı. Henüz site öğrenilmedi.",
+        (Tr, PlainNoIsps) => "İSS profili bulunamadı. Henüz site öğrenilmedi.",
         (En, PlainIspsTitle) => "ISPs / networks:",
-        (Tr, PlainIspsTitle) => "ISS'ler / ağlar:",
+        (Tr, PlainIspsTitle) => "İSS'ler / ağlar:",
         (En, PlainProfileFiles) => "Profile files:",
         (Tr, PlainProfileFiles) => "Profil dosyaları:",
         (En, PlainSitesTitle) => "Sites:",
         (Tr, PlainSitesTitle) => "Siteler:",
         (En, PlainNoSites) => "No sites learned yet for this ISP.",
-        (Tr, PlainNoSites) => "Bu ISS için henüz site öğrenilmedi.",
+        (Tr, PlainNoSites) => "Bu İSS için henüz site öğrenilmedi.",
         (En, PlainLogsTitle) => "Logs:",
         (Tr, PlainLogsTitle) => "Günlükler:",
         (En, PlainSelectPrompt) => "Select ISP number for detail (q to quit): ",
-        (Tr, PlainSelectPrompt) => "Detay için ISS numarasını seçin (çıkmak için q): ",
+        (Tr, PlainSelectPrompt) => "Detay için İSS numarasını seçin (çıkmak için q): ",
         (En, PlainContinuePrompt) => "Press Enter to continue...",
         (Tr, PlainContinuePrompt) => "Devam etmek için Enter'a basın...",
         (En, MenuFooter) => "Up/Down move  Enter select  Q quit",
@@ -312,7 +363,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, PlainConnecting) => "connecting",
         (Tr, PlainConnecting) => "bağlanıyor",
         (En, PlainElevationNeeded) => "elevation needed",
-        (Tr, PlainElevationNeeded) => "yönetici gerekli",
+        (Tr, PlainElevationNeeded) => "yönetici izni gerekli",
         (En, PlainSavedProfiles) => "saved profiles",
         (Tr, PlainSavedProfiles) => "kayıtlı profiller",
         (En, StoreUser) => "user store",
@@ -516,28 +567,28 @@ pub fn display_label_network_short(short: &str) -> String {
 pub fn source_network_fallback_disabled() -> String {
     match get() {
         Lang::En => "network fallback (ISP lookup disabled)".to_string(),
-        Lang::Tr => "ağ yedeği (ISS adı araması kapalı)".to_string(),
+        Lang::Tr => "varsayılan ağ etiketi (İSS adı araması kapalı)".to_string(),
     }
 }
 
 pub fn source_network_fallback_failed() -> String {
     match get() {
         Lang::En => "network fallback (ISP lookup failed)".to_string(),
-        Lang::Tr => "ağ yedeği (ISS adı araması başarısız)".to_string(),
+        Lang::Tr => "varsayılan ağ etiketi (İSS adı araması başarısız)".to_string(),
     }
 }
 
 pub fn source_network_fallback() -> String {
     match get() {
         Lang::En => "network fallback".to_string(),
-        Lang::Tr => "ağ yedeği".to_string(),
+        Lang::Tr => "varsayılan ağ etiketi".to_string(),
     }
 }
 
 pub fn source_network_fallback_no_meta() -> String {
     match get() {
         Lang::En => "network fallback (no metadata)".to_string(),
-        Lang::Tr => "ağ yedeği (meta veri yok)".to_string(),
+        Lang::Tr => "varsayılan ağ etiketi (meta veri yok)".to_string(),
     }
 }
 
@@ -545,7 +596,7 @@ pub fn connection_service_elevation(msg: &str) -> String {
     let msg = sanitize_line(msg);
     match get() {
         Lang::En => format!("Service IPC requires elevation ({msg}). Showing accessible profile stores; press E to request elevation."),
-        Lang::Tr => format!("Servis IPC yönetici izni gerektiriyor ({msg}). Erişilebilir profil depoları gösteriliyor; yükseltme için E'ye basın."),
+        Lang::Tr => format!("Servis IPC yönetici izni gerektiriyor ({msg}). Erişilebilir profil depoları gösteriliyor; yönetici izni için E'ye basın."),
     }
 }
 
@@ -609,7 +660,7 @@ pub fn connection_access_denied(err: &str) -> String {
     let err = sanitize_line(err);
     match get() {
         Lang::En => format!("Live IPC access denied ({err}). Showing accessible profile stores; press E to request elevation."),
-        Lang::Tr => format!("Canlı IPC erişimi reddedildi ({err}). Erişilebilir profil depoları gösteriliyor; yükseltme için E'ye basın."),
+        Lang::Tr => format!("Canlı IPC erişimi reddedildi ({err}). Erişilebilir profil depoları gösteriliyor; yönetici izni için E'ye basın."),
     }
 }
 
@@ -629,8 +680,10 @@ pub fn flash_need_admin() -> String {
 pub fn flash_elevation_declined() -> String {
     match get() {
         Lang::En => "Elevation declined; continuing with the user-level profile store.".to_string(),
-        Lang::Tr => "Yükseltme reddedildi; kullanıcı düzeyindeki profil deposuyla devam ediliyor."
-            .to_string(),
+        Lang::Tr => {
+            "Yönetici izni reddedildi; kullanıcı düzeyindeki profil deposuyla devam ediliyor."
+                .to_string()
+        }
     }
 }
 
@@ -759,7 +812,7 @@ pub fn plain_isp_line(name: &str) -> String {
     let name = sanitize_line(name);
     match get() {
         Lang::En => format!("ISP: {name}"),
-        Lang::Tr => format!("ISS: {name}"),
+        Lang::Tr => format!("İSS: {name}"),
     }
 }
 
@@ -829,7 +882,7 @@ pub fn plain_site_line(
             "  {host} [{family}]  status={status}  strategy={strategy}  learned={learned}  verified={verified}  ok/trials={successes}/{trials}"
         ),
         Lang::Tr => format!(
-            "  {host} [{family}]  durum={status}  strateji={strategy}  öğrenme={learned}  doğrulama={verified}  ok/deneme={successes}/{trials}"
+            "  {host} [{family}]  durum={status}  strateji={strategy}  öğrenme={learned}  doğrulama={verified}  başarı/deneme={successes}/{trials}"
         ),
     }
 }
@@ -876,10 +929,10 @@ pub fn learned_via_label(via: &bosphorus_core::LearnedVia) -> String {
             LearnedVia::GridSweep => "ızgara taraması".to_string(),
             LearnedVia::Seed { tier } => match tier.as_str() {
                 "parent_inherited" => "tohum: üst alan".to_string(),
-                "domain_sibling" => "tohum: kardeş alan".to_string(),
+                "domain_sibling" => "tohum: ilgili alan adı".to_string(),
                 "house_strategy" => "tohum: ortak strateji".to_string(),
                 "session_evidence" => "tohum: oturum kanıtı".to_string(),
-                "isp_pool" => "tohum: ISS havuzu".to_string(),
+                "isp_pool" => "tohum: İSS havuzu".to_string(),
                 other => format!("tohum: {}", sanitize_line(other)),
             },
             LearnedVia::Inherited { parent } => format!("devralındı: {}", sanitize_line(parent)),
@@ -1003,6 +1056,19 @@ mod tests {
         assert_eq!(parse("de"), None);
         assert_eq!(lang_code(Lang::Tr), "tr");
         assert_eq!(lang_code(Lang::En), "en");
+    }
+
+    #[test]
+    fn turkish_uppercase_maps_dotted_and_dotless_i() {
+        assert_eq!(
+            uppercase_for(Lang::Tr, "hizmet durumu işletme ışık"),
+            "HİZMET DURUMU İŞLETME IŞIK"
+        );
+        assert_eq!(uppercase_for(Lang::En, "Running"), "RUNNING");
+        assert_eq!(
+            with_test_lang(Lang::Tr, || uppercase("yönetici izni gerekli")),
+            "YÖNETİCİ İZNİ GEREKLİ"
+        );
     }
 
     #[test]

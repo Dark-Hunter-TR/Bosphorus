@@ -2039,6 +2039,90 @@ mod tests {
         assert!(!text.contains('┌'));
     }
 
+    #[test]
+    fn plain_snapshots_cover_english_and_turkish() {
+        use crate::i18n::{with_test_lang, Lang};
+
+        let empty = ViewData::default();
+        let connecting = ConnectionView::default();
+        let sep = "----------------------------------------------------------------";
+        let en_empty = with_test_lang(Lang::En, || {
+            plain_text(&empty, &connecting, &[], None, false)
+        });
+        assert_eq!(
+            en_empty.lines().collect::<Vec<_>>(),
+            vec![
+                "BOSPHORUS core 1.2.1  [connecting]",
+                sep,
+                "",
+                "No ISP profiles found. No sites learned yet.",
+            ]
+        );
+        let tr_empty = with_test_lang(Lang::Tr, || {
+            plain_text(&empty, &connecting, &[], None, false)
+        });
+        assert_eq!(
+            tr_empty.lines().collect::<Vec<_>>(),
+            vec![
+                "BOSPHORUS çekirdek 1.2.1  [bağlanıyor]",
+                sep,
+                "",
+                "İSS profili bulunamadı. Henüz site öğrenilmedi.",
+            ]
+        );
+
+        let mut view = sample_view();
+        view.isps[0].networks[0].sites[0].last_verified_unix = 0;
+        let conn = ConnectionView {
+            state: ConnectionState::Live(LiveSource::Service),
+            service_installed: true,
+            elevated: true,
+            notice: None,
+        };
+        let en = with_test_lang(Lang::En, || plain_text(&view, &conn, &[], Some(0), false));
+        assert_eq!(
+            en.lines().collect::<Vec<_>>(),
+            vec![
+                "BOSPHORUS core 1.2.1  [live service]",
+                sep,
+                "",
+                "ISPs / networks:",
+                "  1. Example Telecom [detected] - 1 site(s)",
+                "",
+                "ISP: Example Telecom",
+                "Source: encrypted DNS (DoH TXT ASN)",
+                "ASN: AS64500",
+                "Public IP: 203.0.113.7",
+                "Profile files:",
+                r"  C:\ProgramData\Bosphorus\profiles\abc123.json  [abc123]",
+                "",
+                "Sites:",
+                "  discord.com [IPv4]  status=active  strategy=fake(ttl=5)+frag@2(rev)  learned=seed: sibling  verified=not recorded  ok/trials=27/27",
+            ]
+        );
+        let tr = with_test_lang(Lang::Tr, || plain_text(&view, &conn, &[], Some(0), false));
+        assert_eq!(
+            tr.lines().collect::<Vec<_>>(),
+            vec![
+                "BOSPHORUS çekirdek 1.2.1  [canlı servis]",
+                sep,
+                "",
+                "İSS'ler / ağlar:",
+                "  1. Example Telecom [tespit edildi] - 1 site",
+                "",
+                "İSS: Example Telecom",
+                "Kaynak: encrypted DNS (DoH TXT ASN)",
+                "ASN: AS64500",
+                "Genel IP: 203.0.113.7",
+                "Profil dosyaları:",
+                r"  C:\ProgramData\Bosphorus\profiles\abc123.json  [abc123]",
+                "",
+                "Siteler:",
+                "  discord.com [IPv4]  durum=etkin  strateji=fake(ttl=5)+frag@2(rev)  öğrenme=tohum: ilgili alan adı  doğrulama=kayıtlı değil  başarı/deneme=27/27",
+            ]
+        );
+    }
+
     fn sample_view() -> ViewData {
         use crate::profiles::NetworkMeta;
         use crate::view::{IspView, NetworkView};
