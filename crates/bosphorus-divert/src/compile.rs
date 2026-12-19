@@ -15,6 +15,35 @@ pub struct FilterCompileError {
 ///
 /// User-mode only: no driver, no Administrator. Requires `WinDivert.dll` to be
 /// loadable (it is, wherever this crate links).
+/// Evaluate a WinDivert filter against one packet/address pair (user-mode, no
+/// driver or Administrator required). Used by filter regression tests and
+/// diagnostics.
+pub fn eval_filter(
+    filter: &CStr,
+    packet: &[u8],
+    addr: &crate::Address,
+) -> Result<bool, crate::DivertError> {
+    // SAFETY: `filter` is NUL-terminated; `packet` is a valid region of
+    // `packet.len()` bytes; `addr` points to a valid WINDIVERT_ADDRESS.
+    let ok = unsafe {
+        windivert_sys::WinDivertHelperEvalFilter(
+            filter.as_ptr(),
+            packet.as_ptr().cast(),
+            packet.len() as u32,
+            addr.as_ptr(),
+        )
+    };
+    if ok.as_bool() {
+        return Ok(true);
+    }
+    let error = crate::WinError::last();
+    if error.0 == 0 {
+        Ok(false)
+    } else {
+        Err(crate::DivertError::Filter(error))
+    }
+}
+
 pub fn compile_filter(filter: &CStr, layer: Layer) -> Result<(), FilterCompileError> {
     let mut err_str: *const c_char = std::ptr::null();
     let mut err_pos: u32 = 0;

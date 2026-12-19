@@ -1,6 +1,6 @@
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -8,11 +8,12 @@ use arc_swap::ArcSwap;
 use parking_lot::Mutex;
 
 use crate::censored::CensoredIps;
-use crate::config::{EvasionConfig, ProfilePaths, QuicPolicy};
+use crate::config::{DnsPolicy, EvasionConfig, ProfilePaths, QuicPolicy};
 use crate::conntrack::{self, FlowKey, FlowOutcome, FlowTable};
 use crate::discovery::{Discovery, DiscoveryEvent, TargetSummary, VerdictTiming};
+use crate::dns::{DnsGuard, TrustedDnsResolver};
 use crate::error::CoreError;
-use crate::packet::{find_sni, looks_like_client_hello, PacketView};
+use crate::packet::{find_sni, looks_like_client_hello, PacketBuilder, PacketView};
 use crate::profile::{IpFamily, NetPhase, TrialKind, TrialRecord};
 use crate::source_sink::{
     CaptureMeta, ChecksumOp, ChecksumWhich, PacketSink, PacketSource, SendBatch,
@@ -164,6 +165,14 @@ pub struct Engine {
     /// JSON byte count of the last profile write (0 until the first write, or
     /// in a forced / no-profile run). Read by the `bosphorus::mem` digest.
     last_profile_bytes: AtomicUsize,
+    /// Live packet counters, mirrored from `run_main` so an interactive
+    /// dashboard thread can read progress without waiting for shutdown.
+    live_packets: AtomicU64,
+    live_bytes: AtomicU64,
+    live_dropped: AtomicU64,
+    live_injected: AtomicU64,
+    live_batches: AtomicU64,
+    live_panics: AtomicU64,
     /// Serializes export+save so an older snapshot cannot finish its write after
     /// a newer one and overwrite it (G10). Held only for the local file write.
     persist_write: Mutex<()>,
@@ -184,6 +193,15 @@ pub struct Engine {
     /// `--isp`. Held here so a live rebind can re-attach it to the new session's
     /// `Discovery`.
     isp_pool: OnceLock<Arc<crate::profile::IspPool>>,
+
+    /// DNS poisoning guard. Installed by the platform runtime (Windows uses
+    /// DNS-over-HTTPS); absent in library-only/headless runs, in which case
+    /// DNS passes through untouched.
+    dns: OnceLock<DnsGuard>,
+
+    /// Optional structured event sink for local viewers. Write-once at runtime
+    /// startup; never persisted and never used for discovery decisions.
+    event_sink: OnceLock<Arc<dyn crate::events::EngineEventSink>>,
 }
 
 impl Engine {
@@ -206,12 +224,20 @@ impl Engine {
             mem_at: Mutex::new(now),
             evict_at: Mutex::new(now),
             last_profile_bytes: AtomicUsize::new(0),
+            live_packets: AtomicU64::new(0),
+            live_bytes: AtomicU64::new(0),
+            live_dropped: AtomicU64::new(0),
+            live_injected: AtomicU64::new(0),
+            live_batches: AtomicU64::new(0),
+            live_panics: AtomicU64::new(0),
             persist_write: Mutex::new(()),
             netkey_provider: None,
             netkey_dirty: AtomicBool::new(false),
             netkey_changed_at: Mutex::new(now),
             last_rebind_at: Mutex::new(None),
             isp_pool: OnceLock::new(),
+            dns: OnceLock::new(),
+            event_sink: OnceLock::new(),
         }
     }
 
@@ -249,6 +275,90 @@ impl Engine {
     pub fn set_isp_pool(&self, pool: Arc<crate::profile::IspPool>) {
         let _ = self.isp_pool.set(Arc::clone(&pool));
         self.session.load().discovery.set_isp_pool(pool);
+    }
+
+    /// Install the trusted DNS resolver used by [`DnsPolicy::Auto`]. Write-once;
+    /// calling it again is a no-op. The platform runtime supplies a DoH-backed
+    /// resolver on Windows; library users can inject any implementation.
+    /// Learned sinkhole IPs from the current network profile (if any) are
+    /// loaded here so detection keeps its memory across restarts.
+    pub fn set_dns_resolver(&self, resolver: Arc<dyn TrustedDnsResolver>) {
+        let guard = DnsGuard::new(resolver);
+        if let Some(p) = &self.cfg.profile {
+            let path = dns_sinkholes_path(&p.dir, &p.net_key);
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Ok(ips) = serde_json::from_slice::<Vec<std::net::IpAddr>>(&bytes) {
+                    let n = ips.len();
+                    guard.seed_sinkholes(ips);
+                    tracing::debug!(
+                        target: "bosphorus::dns",
+                        learned_sinkholes = n,
+                        "restored learned DNS sinkhole IPs"
+                    );
+                }
+            }
+        }
+        let _ = self.dns.set(guard);
+    }
+
+    /// Install the in-memory structured event sink used by local viewers.
+    /// Write-once; a second call is a no-op.
+    pub fn set_event_sink(&self, sink: Arc<dyn crate::events::EngineEventSink>) {
+        let _ = self.event_sink.set(sink);
+    }
+
+    fn emit_event(
+        &self,
+        level: &str,
+        category: &str,
+        site: Option<&str>,
+        message: impl Into<String>,
+    ) {
+        if let Some(sink) = self.event_sink.get() {
+            sink.emit(crate::events::EngineLogEvent::new(
+                level,
+                category,
+                site.map(str::to_owned),
+                message,
+            ));
+        }
+    }
+
+    /// Sinkhole IPs learned by the DNS guard in this session / restored from
+    /// the network profile.
+    pub fn learned_dns_sinkholes(&self) -> Vec<std::net::IpAddr> {
+        self.dns
+            .get()
+            .map(|g| g.learned_sinkholes())
+            .unwrap_or_default()
+    }
+
+    /// Live snapshot of packet counters for dashboards/telemetry. `run_main`
+    /// mirrors its local stats here as packets are processed.
+    pub fn live_stats(&self) -> RunStats {
+        RunStats {
+            packets: self.live_packets.load(Ordering::Relaxed),
+            bytes: self.live_bytes.load(Ordering::Relaxed),
+            dropped: self.live_dropped.load(Ordering::Relaxed),
+            injected: self.live_injected.load(Ordering::Relaxed),
+            batches: self.live_batches.load(Ordering::Relaxed),
+            panics: self.live_panics.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Snapshot of the DNS poisoning guard's counters (zeros when no guard is
+    /// installed).
+    pub fn dns_stats(&self) -> crate::dns::DnsStats {
+        self.dns
+            .get()
+            .map(|g| g.stats())
+            .unwrap_or(crate::dns::DnsStats {
+                queries: 0,
+                detected: 0,
+                rewritten: 0,
+                sinkholes_learned: 0,
+                lookups_failed: 0,
+            })
     }
 
     /// Run `f` against the current network session's `Discovery` (e.g. to read
@@ -299,6 +409,9 @@ impl Engine {
         let session = self.session.load();
 
         if view.is_udp() {
+            if let Some(decision) = self.handle_dns(&view, meta, out) {
+                return decision;
+            }
             return self.decide_quic(&session.censored, &view, meta, now);
         }
         if !view.is_tcp() {
@@ -338,7 +451,7 @@ impl Engine {
                 retx,
                 injector_hops,
             };
-            log_outcome(&key, name.as_deref(), outcome, "packet");
+            self.log_outcome(&key, name.as_deref(), outcome, "packet");
             note_if_censored(&session.censored, &key, outcome, now);
             self.feed_discovery(
                 &session.discovery,
@@ -351,13 +464,52 @@ impl Engine {
 
         // --- strategy on outbound ClientHello ---
         if meta.outbound
-            && view.dst_port().is_some_and(|p| self.cfg.is_tls_port(p))
+            && view
+                .dst_port()
+                .is_some_and(|p| self.cfg.handles_tls_port(p))
             && looks_like_client_hello(view.payload())
         {
             return self.act_on_client_hello(&session.discovery, &key, &view, meta, out, now);
         }
 
         Decision::ForwardOriginal
+    }
+
+    /// UDP/53 poisoning guard. Outbound queries trigger a background trusted
+    /// lookup; inbound responses that disagree with the trusted answer are
+    /// replaced (as a batch packet sent in place of the original).
+    fn handle_dns(
+        &self,
+        view: &PacketView<'_>,
+        meta: &CaptureMeta,
+        out: &mut SendBatch,
+    ) -> Option<Decision> {
+        if self.cfg.dns != DnsPolicy::Auto {
+            return None;
+        }
+        let guard = self.dns.get()?;
+        let ft = view.five_tuple()?;
+        if meta.outbound {
+            if ft.dst_port == 53 {
+                guard.prefetch_question(view.payload());
+            }
+            return None;
+        }
+        if ft.src_port != 53 {
+            return None;
+        }
+        let rewritten = guard.inspect_response(view.payload())?;
+        let mut builder = PacketBuilder::from_view(view);
+        builder.replace_payload(&rewritten).ok()?;
+        let mut bytes = builder.into_bytes();
+        let l4 = view.l4_header_range().start;
+        if l4 + 8 <= bytes.len() {
+            let udp_len = u16::try_from(8 + rewritten.len()).ok()?;
+            bytes[l4 + 4..l4 + 6].copy_from_slice(&udp_len.to_be_bytes());
+            bytes[l4 + 6..l4 + 8].fill(0);
+        }
+        out.push_op(bytes, *meta, ChecksumOp::Recompute);
+        Some(Decision::ForwardBatchOnly)
     }
 
     fn act_on_client_hello(
@@ -534,7 +686,7 @@ impl Engine {
                         if let Some((ev, phase)) =
                             discovery.record(&target, Some(id), FlowOutcome::TlsError)
                         {
-                            log_discovery(&target, &ev, phase);
+                            self.log_discovery(&target, &ev, phase);
                         }
                     }
                     self.flows.with_mut(*key, now, |st| st.trial = None);
@@ -545,13 +697,20 @@ impl Engine {
     }
 
     fn log_applied(&self, target: &str, strat: &Strategy, kind: TrialKind, parts: usize) {
+        let strategy = strat.describe();
         tracing::info!(
             target: "bosphorus::strategy",
             server = %redacted_target(target),
-            strategy = %strat.describe(),
+            strategy = %strategy,
             ?kind,
             parts,
             "applied strategy to ClientHello"
+        );
+        self.emit_event(
+            "info",
+            "strategy",
+            Some(target),
+            format!("applied {strategy} ({kind:?}, {parts} part(s))"),
         );
     }
 
@@ -605,7 +764,7 @@ impl Engine {
             return;
         };
         if let Some((ev, phase)) = discovery.record_timed(target, trial.id, outcome, timing) {
-            log_discovery(target, &ev, phase);
+            self.log_discovery(target, &ev, phase);
         }
     }
 
@@ -627,6 +786,9 @@ impl Engine {
             };
             stats.packets += 1;
             stats.bytes += captured.data.len() as u64;
+            self.live_packets.fetch_add(1, Ordering::Relaxed);
+            self.live_bytes
+                .fetch_add(captured.data.len() as u64, Ordering::Relaxed);
 
             let mut meta = captured.meta;
             let mut batch = SendBatch::new();
@@ -650,6 +812,8 @@ impl Engine {
                     sink.drop_packet(&meta)?;
                     stats.panics += 1;
                     stats.dropped += 1;
+                    self.live_panics.fetch_add(1, Ordering::Relaxed);
+                    self.live_dropped.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
             };
@@ -658,10 +822,12 @@ impl Engine {
                 Decision::ForwardOriginal => {
                     sink.inject(captured.data, &meta)?;
                     stats.injected += 1;
+                    self.live_injected.fetch_add(1, Ordering::Relaxed);
                 }
                 Decision::DropOriginal => {
                     sink.drop_packet(&meta)?;
                     stats.dropped += 1;
+                    self.live_dropped.fetch_add(1, Ordering::Relaxed);
                 }
                 Decision::ForwardBatchThenOriginal => {
                     if let Err(error) = emit_batch(sink, &mut batch, &mut stats) {
@@ -670,16 +836,24 @@ impl Engine {
                         sink.drop_packet(&meta)?;
                         return Err(error);
                     }
+                    self.live_batches.fetch_add(1, Ordering::Relaxed);
+                    self.live_injected
+                        .fetch_add(batch.len() as u64, Ordering::Relaxed);
                     sink.inject(captured.data, &meta)?;
                     stats.injected += 1;
+                    self.live_injected.fetch_add(1, Ordering::Relaxed);
                 }
                 Decision::ForwardBatchOnly => {
                     if let Err(error) = emit_batch(sink, &mut batch, &mut stats) {
                         sink.drop_packet(&meta)?;
                         return Err(error);
                     }
+                    self.live_batches.fetch_add(1, Ordering::Relaxed);
+                    self.live_injected
+                        .fetch_add(batch.len() as u64, Ordering::Relaxed);
                     sink.drop_packet(&meta)?;
                     stats.dropped += 1; // original replaced by the batch
+                    self.live_dropped.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
@@ -699,7 +873,7 @@ impl Engine {
             tracing::debug!(target: "bosphorus::conntrack", swept, "swept idle flows");
         }
         for rf in self.flows.resolve_timeouts(&self.cfg.conntrack, now) {
-            log_outcome(&rf.key, rf.server_name.as_deref(), rf.outcome, "timeout");
+            self.log_outcome(&rf.key, rf.server_name.as_deref(), rf.outcome, "timeout");
             // A timeout-resolved flow never carries a blocking packet to
             // fingerprint (DpiReset/LateReset only ever fire on the live
             // packet path above).
@@ -928,6 +1102,21 @@ impl Engine {
                 "discovery profile save failed"
             ),
         }
+        if let Some(guard) = self.dns.get() {
+            let sinkholes = guard.learned_sinkholes();
+            let path = dns_sinkholes_path(&p.dir, &p.net_key);
+            if sinkholes.is_empty() {
+                let _ = std::fs::remove_file(&path);
+            } else if let Ok(json) = serde_json::to_vec(&sinkholes) {
+                if let Err(e) = crate::profile::persist::atomic_write(&path, &json) {
+                    tracing::debug!(
+                        target: "bosphorus::dns",
+                        error = %e,
+                        "failed to persist learned DNS sinkhole IPs"
+                    );
+                }
+            }
+        }
     }
 
     /// Throttled one-line-per-target digest of the targets still being worked,
@@ -974,21 +1163,90 @@ fn sni_target(payload: &[u8]) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-fn log_discovery(target: &str, ev: &DiscoveryEvent, phase: NetPhase) {
-    let target = redacted_target(target);
-    match ev {
-        DiscoveryEvent::Noted => {}
-        DiscoveryEvent::Exhausted { tried } => tracing::warn!(
-            target: "bosphorus::discovery",
-            tried,
-            ?phase,
-            "grid EXHAUSTED — no strategy bypassed this target"
-        ),
-        _ => tracing::info!(
-            target: "bosphorus::discovery",
-            server = %target, ?phase, event = ?ev,
-            "discovery update"
-        ),
+impl Engine {
+    fn log_discovery(&self, target: &str, ev: &DiscoveryEvent, phase: NetPhase) {
+        let redacted = redacted_target(target);
+        let (level, message) = match ev {
+            DiscoveryEvent::Noted => return,
+            DiscoveryEvent::NotBlocked => ("info", "not blocked (passthrough)".to_string()),
+            DiscoveryEvent::Blocked => ("info", "blocked; starting strategy discovery".to_string()),
+            DiscoveryEvent::ProbeSkipped { via } => (
+                "info",
+                format!("probe skipped; trying seed tier {}", via.as_str()),
+            ),
+            DiscoveryEvent::NextCandidate { tried, total } => {
+                ("info", format!("candidate failed; tried {tried}/{total}"))
+            }
+            DiscoveryEvent::Promoted {
+                strategy,
+                after,
+                via_seed,
+            } => (
+                "info",
+                format!(
+                    "promoted {strategy} after {after} success(es) via {}",
+                    via_seed
+                        .map(|t| t.as_str().to_string())
+                        .unwrap_or_else(|| "grid_sweep".to_string())
+                ),
+            ),
+            DiscoveryEvent::Demoted { strategy } => {
+                ("warn", format!("active strategy demoted: {strategy}"))
+            }
+            DiscoveryEvent::Exhausted { tried } => (
+                "warn",
+                format!("grid exhausted after {tried} candidate(s); no strategy works yet"),
+            ),
+            DiscoveryEvent::Retrying {
+                eligible,
+                backoff_s,
+            } => (
+                "info",
+                format!("retrying {eligible} candidate(s) after {backoff_s}s backoff"),
+            ),
+            DiscoveryEvent::Revived { new_total, untried } => (
+                "info",
+                format!("revived after grid grew to {new_total} ({untried} untried)"),
+            ),
+            DiscoveryEvent::ActiveFailure { count } => {
+                ("warn", format!("active strategy failed ({count} in a row)"))
+            }
+        };
+        match ev {
+            DiscoveryEvent::Exhausted { tried } => tracing::warn!(
+                target: "bosphorus::discovery",
+                tried,
+                ?phase,
+                "grid EXHAUSTED - no strategy bypassed this target"
+            ),
+            _ => tracing::info!(
+                target: "bosphorus::discovery",
+                server = %redacted, ?phase, event = ?ev,
+                "discovery update"
+            ),
+        }
+        self.emit_event(level, "discovery", Some(target), message);
+    }
+
+    fn log_outcome(
+        &self,
+        key: &FlowKey,
+        server_name: Option<&str>,
+        outcome: FlowOutcome,
+        via: &str,
+    ) {
+        log_outcome(key, server_name, outcome, via);
+        let level = if matches!(outcome, FlowOutcome::Success) {
+            "info"
+        } else {
+            "warn"
+        };
+        self.emit_event(
+            level,
+            "flow",
+            server_name,
+            format!("flow classified: {outcome:?} ({via})"),
+        );
     }
 }
 
@@ -1000,6 +1258,15 @@ fn redacted_target(target: &str) -> String {
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("host#{h:016x}")
+}
+
+/// Per-network learned DNS sinkhole IP list, stored beside the discovery
+/// profile so a restarted service does not have to re-learn the same sinkhole.
+fn dns_sinkholes_path(dir: &std::path::Path, net_key: &str) -> std::path::PathBuf {
+    dir.join(format!(
+        "dns-sinkholes-{}.json",
+        crate::profile::persist::sanitize(net_key)
+    ))
 }
 
 /// Apply each item's checksum op, then inject the batch in order.
@@ -1599,7 +1866,7 @@ mod tests {
     }
 
     #[test]
-    fn strategy_applies_on_a_cloudflare_https_alt_port_but_not_a_plain_one() {
+    fn strategy_applies_on_any_tcp_port_by_default_and_restricted_mode_keeps_allowlist() {
         let engine = Engine::new_with_strategy(EvasionConfig::default(), Strategy::m4_fixed());
 
         // *.discord.media voice signalling rides Cloudflare's 2096 - must be mutated.
@@ -1611,14 +1878,31 @@ mod tests {
         );
         assert!(!out.is_empty(), "strategy not applied on port 2096");
 
-        // A non-TLS port is left alone.
+        // Default is port-agnostic: even an unusual TLS port gets the strategy.
         let mut other = ch_with_sni_dport("example.com", 48002, 8080);
         let mut o2 = SendBatch::new();
         assert_eq!(
             engine.process(&mut other, &mut out_meta(), &mut o2),
+            Decision::ForwardBatchOnly
+        );
+        assert!(
+            !o2.is_empty(),
+            "strategy must also apply on custom port 8080"
+        );
+
+        // Explicit port-restricted mode still leaves non-listed ports alone.
+        let restricted = EvasionConfig {
+            capture_all_tls_ports: false,
+            ..Default::default()
+        };
+        let engine = Engine::new_with_strategy(restricted, Strategy::m4_fixed());
+        let mut limited = ch_with_sni_dport("example.com", 48003, 8080);
+        let mut o3 = SendBatch::new();
+        assert_eq!(
+            engine.process(&mut limited, &mut out_meta(), &mut o3),
             Decision::ForwardOriginal
         );
-        assert!(o2.is_empty());
+        assert!(o3.is_empty());
     }
 
     #[test]
@@ -2455,5 +2739,365 @@ mod tests {
         assert_ne!(a, c, "differs across targets");
         assert!(!a.contains("discord"), "must not leak hostname");
         assert!(a.starts_with("host#"), "expected redacted marker");
+    }
+
+    struct FixedDnsResolver {
+        answer: crate::dns::TrustedDnsAnswer,
+    }
+    impl TrustedDnsResolver for FixedDnsResolver {
+        fn resolve(
+            &self,
+            _name: &str,
+            _qtype: crate::dns::DnsRecordType,
+        ) -> Result<crate::dns::TrustedDnsAnswer, String> {
+            Ok(self.answer.clone())
+        }
+    }
+
+    fn dns_name_wire(name: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        for label in name.split('.') {
+            out.push(label.len() as u8);
+            out.extend_from_slice(label.as_bytes());
+        }
+        out.push(0);
+        out
+    }
+
+    fn dns_query_wire(name: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x2222u16.to_be_bytes());
+        out.extend_from_slice(&0x0100u16.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&dns_name_wire(name));
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out
+    }
+
+    fn dns_response_wire(name: &str, ip: [u8; 4]) -> Vec<u8> {
+        let query = dns_query_wire(name);
+        let mut out = Vec::new();
+        out.extend_from_slice(&query[..2]);
+        out.extend_from_slice(&0x8180u16.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&query[12..]);
+        out.extend_from_slice(&[0xC0, 0x0C]);
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&60u32.to_be_bytes());
+        out.extend_from_slice(&4u16.to_be_bytes());
+        out.extend_from_slice(&ip);
+        out
+    }
+
+    fn udp_packet(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
+        let mut p = vec![0x45, 0, 0, 0, 0, 0, 0x40, 0, 64, 17, 0, 0];
+        p.extend_from_slice(&src);
+        p.extend_from_slice(&dst);
+        p.extend_from_slice(&sport.to_be_bytes());
+        p.extend_from_slice(&dport.to_be_bytes());
+        p.extend_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+        p.extend_from_slice(&[0, 0]);
+        p.extend_from_slice(payload);
+        let total = p.len() as u16;
+        p[2..4].copy_from_slice(&total.to_be_bytes());
+        p
+    }
+
+    #[test]
+    fn engine_rewrites_poisoned_dns_response_into_batch_and_keeps_quic_working() {
+        let engine = Engine::new(EvasionConfig {
+            dns: DnsPolicy::Auto,
+            profile: None,
+            ..Default::default()
+        });
+        let trusted: std::net::IpAddr = "162.159.135.232".parse().unwrap();
+        engine.set_dns_resolver(Arc::new(FixedDnsResolver {
+            answer: crate::dns::TrustedDnsAnswer::new(vec![trusted], 60),
+        }));
+
+        let query = dns_query_wire("discord.com");
+        let mut q = udp_packet([10, 0, 0, 5], [192, 168, 1, 1], 50000, 53, &query);
+        let mut qmeta = out_meta();
+        let mut qout = SendBatch::new();
+        assert_eq!(
+            engine.process(&mut q, &mut qmeta, &mut qout),
+            Decision::ForwardOriginal
+        );
+        assert!(qout.is_empty());
+
+        // Poisoned response from the local resolver, arriving at the client.
+        let resp = dns_response_wire("discord.com", [195, 175, 254, 2]);
+        let mut r = udp_packet([192, 168, 1, 1], [10, 0, 0, 5], 53, 50000, &resp);
+        let mut rmeta = in_meta();
+        let mut out = SendBatch::new();
+        assert_eq!(
+            engine.process(&mut r, &mut rmeta, &mut out),
+            Decision::ForwardBatchOnly,
+            "poisoned DNS response must be replaced, original dropped"
+        );
+        assert_eq!(out.len(), 1);
+        let item = &out.items[0];
+        assert_eq!(item.checksum, ChecksumOp::Recompute);
+        assert!(!item.meta.outbound);
+        let view = PacketView::parse(&item.bytes).unwrap();
+        let parsed = crate::dns::parse_response(view.payload()).unwrap();
+        assert_eq!(parsed.answers, vec![trusted]);
+        let stats = engine.dns_stats();
+        assert_eq!(stats.rewritten, 1);
+        assert_eq!(stats.sinkholes_learned, 1);
+    }
+
+    fn ipv6_tcp_packet(
+        src: [u8; 16],
+        dst: [u8; 16],
+        sport: u16,
+        dport: u16,
+        seq: u32,
+        flags: u8,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let mut tcp = Vec::with_capacity(20 + payload.len());
+        tcp.extend_from_slice(&sport.to_be_bytes());
+        tcp.extend_from_slice(&dport.to_be_bytes());
+        tcp.extend_from_slice(&seq.to_be_bytes());
+        tcp.extend_from_slice(&0u32.to_be_bytes());
+        tcp.push(0x50);
+        tcp.push(flags);
+        tcp.extend_from_slice(&[0xff, 0xff, 0, 0, 0, 0]);
+        tcp.extend_from_slice(payload);
+        let mut p = Vec::with_capacity(40 + tcp.len());
+        p.extend_from_slice(&[0x60, 0, 0, 0]);
+        p.extend_from_slice(&(tcp.len() as u16).to_be_bytes());
+        p.push(6);
+        p.push(64);
+        p.extend_from_slice(&src);
+        p.extend_from_slice(&dst);
+        p.extend_from_slice(&tcp);
+        p
+    }
+
+    fn ipv6_udp_packet(
+        src: [u8; 16],
+        dst: [u8; 16],
+        sport: u16,
+        dport: u16,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let mut udp = Vec::with_capacity(8 + payload.len());
+        udp.extend_from_slice(&sport.to_be_bytes());
+        udp.extend_from_slice(&dport.to_be_bytes());
+        udp.extend_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+        udp.extend_from_slice(&[0, 0]);
+        udp.extend_from_slice(payload);
+        let mut p = Vec::with_capacity(40 + udp.len());
+        p.extend_from_slice(&[0x60, 0, 0, 0]);
+        p.extend_from_slice(&(udp.len() as u16).to_be_bytes());
+        p.push(17);
+        p.push(64);
+        p.extend_from_slice(&src);
+        p.extend_from_slice(&dst);
+        p.extend_from_slice(&udp);
+        p
+    }
+
+    #[test]
+    fn ipv6_clienthello_applies_strategy_and_emits_valid_ipv6_segments() {
+        let ipv4_wrap = ch_with_sni("ipv6.example", 50001);
+        let orig_view = PacketView::parse(&ipv4_wrap).unwrap();
+        let payload = orig_view.payload().to_vec();
+        let seq = orig_view.tcp_seq().unwrap();
+
+        let mut pkt = ipv6_tcp_packet(
+            "2001:db8::5"
+                .parse::<std::net::Ipv6Addr>()
+                .unwrap()
+                .octets(),
+            "2606:4700::1111"
+                .parse::<std::net::Ipv6Addr>()
+                .unwrap()
+                .octets(),
+            50001,
+            443,
+            seq,
+            0x18,
+            &payload,
+        );
+        let engine = Engine::new_with_strategy(EvasionConfig::default(), Strategy::m4_fixed());
+        let mut meta = out_meta();
+        meta.ipv6 = true;
+        let mut out = SendBatch::new();
+        assert_eq!(
+            engine.process(&mut pkt, &mut meta, &mut out),
+            Decision::ForwardBatchOnly
+        );
+        assert_eq!(out.len(), 3, "fake + two real IPv6 segments");
+        for item in &out.items {
+            assert!(item.meta.ipv6);
+            let view = PacketView::parse(&item.bytes).unwrap();
+            assert!(view.is_ipv6() && view.is_tcp());
+            let plen = u16::from_be_bytes([item.bytes[4], item.bytes[5]]) as usize;
+            assert_eq!(plen + 40, item.bytes.len(), "IPv6 payload length updated");
+        }
+        let rebuilt: Vec<u8> = out.items[1..]
+            .iter()
+            .flat_map(|i| PacketView::parse(&i.bytes).unwrap().payload().to_vec())
+            .collect();
+        assert_eq!(rebuilt, payload);
+    }
+
+    #[test]
+    fn ipv6_dns_aaaa_poisoning_is_rewritten_and_lengths_stay_consistent() {
+        let engine = Engine::new(EvasionConfig {
+            dns: DnsPolicy::Auto,
+            profile: None,
+            ..Default::default()
+        });
+        let trusted6: std::net::IpAddr = "2606:4700:4700::1111".parse().unwrap();
+        engine.set_dns_resolver(Arc::new(FixedDnsResolver {
+            answer: crate::dns::TrustedDnsAnswer::new(vec![trusted6], 60),
+        }));
+
+        let client = "2001:db8::5"
+            .parse::<std::net::Ipv6Addr>()
+            .unwrap()
+            .octets();
+        let resolver = "2606:4700:4700::1111"
+            .parse::<std::net::Ipv6Addr>()
+            .unwrap()
+            .octets();
+
+        // AAAA query + poisoned AAAA response wire helpers.
+        let mut query = Vec::new();
+        query.extend_from_slice(&0x3333u16.to_be_bytes());
+        query.extend_from_slice(&0x0100u16.to_be_bytes());
+        query.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
+        query.extend_from_slice(&dns_name_wire("ipv6.example"));
+        query.extend_from_slice(&28u16.to_be_bytes());
+        query.extend_from_slice(&1u16.to_be_bytes());
+        let mut resp = Vec::new();
+        resp.extend_from_slice(&query[..2]);
+        resp.extend_from_slice(&0x8180u16.to_be_bytes());
+        resp.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 0]);
+        resp.extend_from_slice(&query[12..]);
+        resp.extend_from_slice(&[0xC0, 0x0C]);
+        resp.extend_from_slice(&28u16.to_be_bytes());
+        resp.extend_from_slice(&1u16.to_be_bytes());
+        resp.extend_from_slice(&60u32.to_be_bytes());
+        resp.extend_from_slice(&16u16.to_be_bytes());
+        resp.extend_from_slice(&[
+            0x2a, 0x01, 0x03, 0x58, 0x40, 0x14, 0x0a, 0x00, 0, 0, 0, 0, 0, 0, 0, 3,
+        ]);
+
+        let mut q = ipv6_udp_packet(client, resolver, 51000, 53, &query);
+        let mut qmeta = out_meta();
+        qmeta.ipv6 = true;
+        assert_eq!(
+            engine.process(&mut q, &mut qmeta, &mut SendBatch::new()),
+            Decision::ForwardOriginal
+        );
+
+        let mut r = ipv6_udp_packet(resolver, client, 53, 51000, &resp);
+        let mut rmeta = in_meta();
+        rmeta.ipv6 = true;
+        let mut out = SendBatch::new();
+        assert_eq!(
+            engine.process(&mut r, &mut rmeta, &mut out),
+            Decision::ForwardBatchOnly
+        );
+        let item = &out.items[0];
+        let view = PacketView::parse(&item.bytes).unwrap();
+        assert!(view.is_ipv6() && view.is_udp());
+        let ipv6_plen = u16::from_be_bytes([item.bytes[4], item.bytes[5]]) as usize;
+        assert_eq!(ipv6_plen + 40, item.bytes.len());
+        let l4 = view.l4_header_range().start;
+        let udp_len = u16::from_be_bytes([item.bytes[l4 + 4], item.bytes[l4 + 5]]) as usize;
+        assert_eq!(udp_len + 40, item.bytes.len(), "UDP length updated in IPv6");
+        let parsed = crate::dns::parse_response(view.payload()).unwrap();
+        assert_eq!(parsed.answers, vec![trusted6]);
+    }
+
+    #[test]
+    fn clienthello_on_any_tcp_port_is_handled_by_default() {
+        let mut ch = ch_with_sni("custom-port.example", 50002);
+        ch[22..24].copy_from_slice(&9443u16.to_be_bytes()); // non-allowlist dst port
+        let engine = Engine::new_with_strategy(EvasionConfig::default(), Strategy::m4_fixed());
+        let mut meta = out_meta();
+        let mut out = SendBatch::new();
+        assert_eq!(
+            engine.process(&mut ch, &mut meta, &mut out),
+            Decision::ForwardBatchOnly,
+            "default port-agnostic mode must handle TLS on custom ports"
+        );
+        assert!(!out.is_empty());
+
+        let restricted = EvasionConfig {
+            capture_all_tls_ports: false,
+            ..Default::default()
+        };
+        let engine = Engine::new_with_strategy(restricted, Strategy::m4_fixed());
+        let mut ch = ch_with_sni("custom-port.example", 50003);
+        ch[22..24].copy_from_slice(&9443u16.to_be_bytes());
+        let mut out = SendBatch::new();
+        assert_eq!(
+            engine.process(&mut ch, &mut out_meta(), &mut out),
+            Decision::ForwardOriginal,
+            "restricted mode keeps the explicit port allowlist"
+        );
+    }
+
+    #[test]
+    fn learned_dns_sinkholes_persist_across_engine_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = || EvasionConfig {
+            dns: DnsPolicy::Auto,
+            profile: Some(ProfilePaths {
+                dir: dir.path().to_path_buf(),
+                net_key: "net".into(),
+            }),
+            ..Default::default()
+        };
+        let trusted: std::net::IpAddr = "162.159.135.232".parse().unwrap();
+        let poison: std::net::IpAddr = "195.175.254.2".parse().unwrap();
+        let make_resolver = || {
+            Arc::new(FixedDnsResolver {
+                answer: crate::dns::TrustedDnsAnswer::new(vec![trusted], 60),
+            }) as Arc<dyn TrustedDnsResolver>
+        };
+
+        let engine = Engine::new(cfg());
+        engine.set_dns_resolver(make_resolver());
+        let query = dns_query_wire("discord.com");
+        let mut q = udp_packet([10, 0, 0, 5], [192, 168, 1, 1], 50000, 53, &query);
+        let mut qmeta = out_meta();
+        assert_eq!(
+            engine.process(&mut q, &mut qmeta, &mut SendBatch::new()),
+            Decision::ForwardOriginal
+        );
+        let resp = dns_response_wire("discord.com", [195, 175, 254, 2]);
+        let mut r = udp_packet([192, 168, 1, 1], [10, 0, 0, 5], 53, 50000, &resp);
+        let mut rmeta = in_meta();
+        let mut out = SendBatch::new();
+        assert_eq!(
+            engine.process(&mut r, &mut rmeta, &mut out),
+            Decision::ForwardBatchOnly
+        );
+        assert_eq!(engine.learned_dns_sinkholes(), vec![poison]);
+        engine.persist_now();
+
+        let restarted = Engine::new(cfg());
+        restarted.set_dns_resolver(make_resolver());
+        assert_eq!(
+            restarted.learned_dns_sinkholes(),
+            vec![poison],
+            "learned sinkhole list is restored from the network profile store"
+        );
     }
 }

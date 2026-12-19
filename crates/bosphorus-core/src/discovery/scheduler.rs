@@ -396,6 +396,15 @@ impl Scheduler {
             }
             return DiscoveryEvent::Noted; // Inconclusive
         }
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if ok {
+            ts.last_verified_unix = now_unix;
+        } else {
+            ts.last_failure_unix = now_unix;
+        }
 
         if let Some(sid) = id {
             let strat = gen
@@ -468,6 +477,12 @@ impl Scheduler {
                             ts.phase = NetPhase::Active;
                             ts.active = Some(sid);
                             ts.in_flight.clear();
+                            ts.learned_via = Some(match via_seed {
+                                Some(tier) => crate::profile::LearnedVia::Seed {
+                                    tier: tier.as_str().to_string(),
+                                },
+                                None => crate::profile::LearnedVia::GridSweep,
+                            });
                             let strategy = ts
                                 .scores
                                 .get(&sid)
@@ -548,6 +563,7 @@ impl Scheduler {
                             NetPhase::Discover
                         };
                         ts.active = None;
+                        ts.learned_via = None;
                         ts.reset_evidence();
                         ts.compact(); // active = None -> drops every stale score
                         DiscoveryEvent::Demoted { strategy }

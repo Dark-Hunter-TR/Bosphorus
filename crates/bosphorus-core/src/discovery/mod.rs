@@ -52,6 +52,9 @@ struct RestoredTarget {
     grid_size_at_exhaustion: Option<usize>,
     ruled_out_at: HashMap<StrategyId, Instant>,
     exhausted_attempts: u8,
+    learned_via: Option<crate::profile::LearnedVia>,
+    last_verified_unix: u64,
+    last_failure_unix: u64,
 }
 
 pub struct Discovery {
@@ -210,6 +213,9 @@ impl Discovery {
                     ts.scores = restored.scores;
                     ts.ruled_out_at = restored.ruled_out_at;
                     ts.exhausted_attempts = restored.exhausted_attempts;
+                    ts.learned_via = restored.learned_via;
+                    ts.last_verified_unix = restored.last_verified_unix;
+                    ts.last_failure_unix = restored.last_failure_unix;
                     restored_count += 1;
                 } else {
                     degraded += 1;
@@ -267,6 +273,9 @@ impl Discovery {
                     })
                     .collect(),
                 exhausted_attempts: ts.exhausted_attempts,
+                learned_via: ts.learned_via.clone(),
+                last_verified_unix: ts.last_verified_unix,
+                last_failure_unix: ts.last_failure_unix,
             })
             .collect();
         ProfileFile::new(sig, net_key, targets)
@@ -440,6 +449,20 @@ impl Discovery {
                 best: ts
                     .best()
                     .map(|s| (s.strategy.describe(), s.successes, s.trials)),
+                learned_via: ts.learned_via.clone(),
+                last_verified_unix: ts.last_verified_unix,
+                last_failure_unix: ts.last_failure_unix,
+                consecutive_failure: ts.consecutive_failure,
+                trials: ts
+                    .active
+                    .and_then(|id| ts.scores.get(&id))
+                    .map(|s| s.trials)
+                    .unwrap_or(0),
+                successes: ts
+                    .active
+                    .and_then(|id| ts.scores.get(&id))
+                    .map(|s| s.successes)
+                    .unwrap_or(0),
             })
             .collect()
     }
@@ -549,6 +572,9 @@ fn sanitize_restored_target(
         grid_size_at_exhaustion: pt.grid_size_at_exhaustion,
         ruled_out_at,
         exhausted_attempts: pt.exhausted_attempts.min(16),
+        learned_via: pt.learned_via.clone(),
+        last_verified_unix: pt.last_verified_unix,
+        last_failure_unix: pt.last_failure_unix,
     })
 }
 
@@ -831,6 +857,12 @@ pub struct TargetSummary {
     /// Active strategy is on network-change probation.
     pub probation: bool,
     pub best: Option<(String, u32, u32)>,
+    pub learned_via: Option<crate::profile::LearnedVia>,
+    pub last_verified_unix: u64,
+    pub last_failure_unix: u64,
+    pub consecutive_failure: u8,
+    pub trials: u32,
+    pub successes: u32,
 }
 
 #[cfg(test)]
@@ -1336,6 +1368,9 @@ mod tests {
                 grid_size_at_exhaustion: None,
                 ruled_out: vec![],
                 exhausted_attempts: 0,
+                learned_via: None,
+                last_verified_unix: 0,
+                last_failure_unix: 0,
             }],
         );
         assert_eq!(d.load_persisted(&file), (1, 0));
@@ -1365,6 +1400,9 @@ mod tests {
                 grid_size_at_exhaustion: None,
                 ruled_out: vec![],
                 exhausted_attempts: 0,
+                learned_via: None,
+                last_verified_unix: 0,
+                last_failure_unix: 0,
             }],
         );
         let d2 = Discovery::new(&EvasionConfig::default());
@@ -1395,6 +1433,9 @@ mod tests {
                 grid_size_at_exhaustion: None,
                 ruled_out: vec![],
                 exhausted_attempts: 0,
+                learned_via: None,
+                last_verified_unix: 0,
+                last_failure_unix: 0,
             }],
         );
         let d = Discovery::new(&EvasionConfig::default());
@@ -1720,6 +1761,31 @@ mod tests {
             .unwrap();
         assert!(matches!(ev, DiscoveryEvent::Noted), "got {ev:?}");
         assert_eq!(disc.target_phase("fresh.example"), Some(NetPhase::Discover));
+    }
+
+    #[test]
+    fn ipv4_and_ipv6_targets_have_separate_discovery_state() {
+        let disc = Discovery::new(&EvasionConfig::default());
+        assert!(disc
+            .assign_family("dual.example", IpFamily::V4, Some(128))
+            .id
+            .is_none());
+        assert!(disc
+            .assign_family("dual.example", IpFamily::V6, Some(64))
+            .id
+            .is_none());
+
+        disc.record("dual.example", None, FlowOutcome::DpiReset);
+        assert_eq!(disc.target_phase("dual.example"), Some(NetPhase::Discover));
+        assert_eq!(
+            disc.target_phase("dual.example|v6"),
+            Some(NetPhase::Probe),
+            "IPv4 failure must not advance the IPv6 family"
+        );
+
+        disc.record("dual.example|v6", None, FlowOutcome::Success);
+        assert_eq!(disc.target_phase("dual.example|v6"), Some(NetPhase::Active));
+        assert_eq!(disc.target_phase("dual.example"), Some(NetPhase::Discover));
     }
 
     #[test]

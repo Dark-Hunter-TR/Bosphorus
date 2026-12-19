@@ -3,10 +3,11 @@
 # Remove with: sudo nft delete table inet bosphorus
 #
 # Only traffic the engine can classify or mutate is queued:
-#   * TCP TLS ports: SYN-ACK / RST / FIN, outbound TLS handshake records
-#     (ClientHello), inbound handshake records, and short inbound alert or
-#     application-data records. Full-MSS bulk download segments (typically
-#     1280+ bytes) stay out of the queue.
+#   * TCP TLS (any port by default, like the Windows runtime): SYN-ACK /
+#     RST / FIN, outbound TLS handshake records (ClientHello), inbound
+#     handshake records, and short inbound alert or application-data records.
+#     Full-MSS bulk download segments (typically 1280+ bytes) stay out of the
+#     queue.
 #   * Outbound UDP TLS ports: padded QUIC long-header connection attempts.
 # Local/loopback traffic, multicast and generated packets carrying the
 # Bosphorus fwmark bypass the queue. Everything else falls through accept.
@@ -19,7 +20,7 @@ table inet bosphorus {
         meta mark & 0x40000000 == 0x40000000 accept
         ip saddr { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } accept
         ip6 saddr { ::1, fc00::/7, fe80::/10, ff00::/8 } accept
-        tcp sport { 443, 2053, 2083, 2087, 2096, 8443 } jump input_tls
+        meta l4proto tcp jump input_tls
     }
 
     chain input_tls {
@@ -61,13 +62,13 @@ table inet bosphorus {
         meta mark & 0x40000000 == 0x40000000 accept
         ip daddr { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } accept
         ip6 daddr { ::1, fc00::/7, fe80::/10, ff00::/8 } accept
-        tcp dport { 443, 2053, 2083, 2087, 2096, 8443 } tcp flags & ack == ack jump output_tls
+        meta l4proto tcp tcp flags & ack == ack jump output_tls
         udp dport { 443, 2053, 2083, 2087, 2096, 8443 } udp length >= 1208 @th,64,8 >= 0x80 queue num 200 bypass
     }
 
     chain output_tls {
-        # Outbound TLS handshake records (ClientHello). Pure ACKs and bulk
-        # application data stay out of NFQUEUE.
+        # Outbound TLS handshake records (ClientHello), any TCP port. Pure ACKs
+        # and bulk application data stay out of NFQUEUE.
         tcp doff 5 @th,160,8 == 0x16 queue num 200 bypass
         tcp doff 6 @th,192,8 == 0x16 queue num 200 bypass
         tcp doff 7 @th,224,8 == 0x16 queue num 200 bypass

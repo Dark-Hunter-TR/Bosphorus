@@ -7,11 +7,13 @@ After=network-online.target nftables.service
 [Service]
 Type=simple
 ExecStartPre=/usr/libexec/bosphorus-firewall start
-ExecStart=/usr/bin/bosphorus run
+ExecStart=/usr/bin/bosphorus run --service
 ExecStopPost=/usr/libexec/bosphorus-firewall stop
 Restart=on-failure
 RestartSec=2
 StateDirectory=bosphorus
+RuntimeDirectory=bosphorus
+RuntimeDirectoryMode=0700
 Environment=XDG_STATE_HOME=/var/lib
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW

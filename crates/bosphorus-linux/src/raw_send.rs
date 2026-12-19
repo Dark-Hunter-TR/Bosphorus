@@ -63,14 +63,7 @@ impl RawPacketSender {
                             .into(),
                     ));
                 }
-                let l4 = view.l4_header_range();
-                let protocol = view.protocol();
-                if l4.start != 40 || !matches!(protocol, 6 | 17) || packet[6] != protocol {
-                    return Err(CoreError::Sink(
-                        "Linux raw IPv6 sender currently requires a base-header TCP/UDP packet without extension headers"
-                            .into(),
-                    ));
-                }
+                let (socket_protocol, _l4_start) = ipv6_send_shape(packet, &view)?;
 
                 let source = match view.src_ip() {
                     IpAddr::V6(source) => source,
@@ -80,10 +73,10 @@ impl RawPacketSender {
                         ))
                     }
                 };
-                let key = (source, protocol);
+                let key = (source, socket_protocol);
                 if !self.ipv6.contains_key(&key) {
                     self.ipv6
-                        .insert(key, open_ipv6_socket(source, protocol, self.fwmark)?);
+                        .insert(key, open_ipv6_socket(source, socket_protocol, self.fwmark)?);
                 }
 
                 let fd = self
@@ -130,6 +123,43 @@ impl RawPacketSender {
     }
 }
 
+/// Validate an outbound IPv6 packet for raw-socket transmission.
+///
+/// Linux builds the IPv6 base header itself, so the datagram we send starts at
+/// offset 40 and the socket protocol must be the *first* next-header value:
+/// the transport protocol for a plain packet, or the first extension header
+/// type when the packet carries Hop-by-Hop / Routing / Destination Options / AH.
+/// Returns `(socket_protocol, l4_header_start)`.
+fn ipv6_send_shape(packet: &[u8], view: &PacketView<'_>) -> Result<(u8, usize), CoreError> {
+    let l4_start = view.l4_header_range().start;
+    if l4_start < 40 || l4_start > packet.len() {
+        return Err(CoreError::Sink(
+            "IPv6 packet transport header offset is out of range".into(),
+        ));
+    }
+    if packet.len() < 40 {
+        return Err(CoreError::Sink("truncated IPv6 packet".into()));
+    }
+    if !matches!(view.protocol(), 6 | 17) {
+        return Err(CoreError::Sink(
+            "Linux raw IPv6 sender supports TCP and UDP packets only".into(),
+        ));
+    }
+    let first_next_header = packet[6];
+    if l4_start == 40 {
+        if first_next_header != view.protocol() {
+            return Err(CoreError::Sink(
+                "IPv6 base header next-header does not match transport protocol".into(),
+            ));
+        }
+    } else if !matches!(first_next_header, 0 | 43 | 51 | 60) {
+        return Err(CoreError::Sink(
+            "Linux raw IPv6 sender does not support this IPv6 extension header".into(),
+        ));
+    }
+    Ok((first_next_header, l4_start))
+}
+
 fn open_ipv4_socket(fwmark: u32) -> Result<OwnedFd, CoreError> {
     let fd = unsafe {
         libc::socket(
@@ -157,12 +187,12 @@ fn open_ipv4_socket(fwmark: u32) -> Result<OwnedFd, CoreError> {
     Ok(fd)
 }
 
-fn open_ipv6_socket(source: Ipv6Addr, protocol: u8, fwmark: u32) -> Result<OwnedFd, CoreError> {
+fn open_ipv6_socket(source: Ipv6Addr, next_header: u8, fwmark: u32) -> Result<OwnedFd, CoreError> {
     let fd = unsafe {
         libc::socket(
             libc::AF_INET6,
             libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-            protocol as libc::c_int,
+            next_header as libc::c_int,
         )
     };
     if fd < 0 {
@@ -255,4 +285,49 @@ fn send_to(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ipv6_tcp_with_ext(next_header: u8, ext: Option<&[u8]>) -> Vec<u8> {
+        let mut p = vec![0x60, 0, 0, 0, 0, 0, next_header, 64];
+        p.extend_from_slice(&[0u8; 32]);
+        if let Some(ext) = ext {
+            p.extend_from_slice(ext);
+        }
+        p.extend_from_slice(&[
+            0x30, 0x39, 0x01, 0xbb, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, 0x18, 0xff, 0xff, 0, 0, 0, 0,
+        ]);
+        let payload_len = (p.len() - 40) as u16;
+        p[4..6].copy_from_slice(&payload_len.to_be_bytes());
+        p
+    }
+
+    #[test]
+    fn ipv6_shape_accepts_base_and_extension_headers() {
+        let plain = ipv6_tcp_with_ext(6, None);
+        let view = PacketView::parse(&plain).unwrap();
+        assert_eq!(ipv6_send_shape(&plain, &view).unwrap(), (6, 40));
+
+        // Hop-by-Hop (next=6, len=0 -> 8 bytes) followed by TCP.
+        let ext = vec![6, 0, 0, 0, 0, 0, 0, 0];
+        let with_ext = ipv6_tcp_with_ext(0, Some(&ext));
+        let view = PacketView::parse(&with_ext).unwrap();
+        assert_eq!(ipv6_send_shape(&with_ext, &view).unwrap(), (0, 48));
+
+        // Destination Options (60) with a one-byte length field.
+        let with_dest = ipv6_tcp_with_ext(60, Some(&ext));
+        let view = PacketView::parse(&with_dest).unwrap();
+        assert_eq!(ipv6_send_shape(&with_dest, &view).unwrap(), (60, 48));
+    }
+
+    #[test]
+    fn ipv6_shape_rejects_non_tcp_udp_after_extensions() {
+        let mut p = ipv6_tcp_with_ext(6, None);
+        p[6] = 58; // ICMPv6 in base header (no ext)
+        let view = PacketView::parse(&p).unwrap();
+        assert!(ipv6_send_shape(&p, &view).is_err());
+    }
 }

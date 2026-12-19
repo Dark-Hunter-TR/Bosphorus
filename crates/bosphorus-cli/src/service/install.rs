@@ -23,9 +23,16 @@ pub struct Opts {
     pub install_dir: Option<PathBuf>,
     pub start_demand: bool,
     pub force: bool,
+    pub isp_lookup: Option<bool>,
 }
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
+    let isp_lookup = match value_after(args, "--isp-lookup") {
+        Some(v) => Some(bosphorus_ui::paths::parse_isp_lookup_arg(v).ok_or_else(|| {
+            anyhow::anyhow!("unknown --isp-lookup value {v:?} (expected auto or off)")
+        })?),
+        None => None,
+    };
     let opts = Opts {
         lang: crate::resolve_lang(args),
         enable_overlap: args.iter().any(|a| a == "--enable-overlap"),
@@ -36,6 +43,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             .map(|s| s.eq_ignore_ascii_case("demand"))
             .unwrap_or(false),
         force: args.iter().any(|a| a == "--force"),
+        isp_lookup,
     };
     crate::i18n::set(opts.lang);
 
@@ -184,6 +192,10 @@ fn build_launch_arguments(opts: &Opts) -> Vec<OsString> {
     if let Some(p) = &opts.profile_dir {
         v.push("--profile-dir".into());
         v.push(p.clone().into_os_string());
+    }
+    if let Some(enabled) = opts.isp_lookup {
+        v.push("--isp-lookup".into());
+        v.push(if enabled { "auto" } else { "off" }.into());
     }
     v
 }
@@ -375,6 +387,7 @@ mod tests {
             install_dir: None,
             start_demand: false,
             force: false,
+            isp_lookup: None,
         }
     }
 
@@ -442,6 +455,26 @@ mod tests {
                 .expect("--quic present");
             assert_eq!(v[i + 1], p.as_str());
         }
+    }
+
+    #[test]
+    fn launch_arguments_persist_explicit_isp_lookup_setting() {
+        let mut o = opts(Lang::En, false, None);
+        o.isp_lookup = Some(false);
+        let v = as_strings(&build_launch_arguments(&o));
+        assert!(v.windows(2).any(|w| w == ["--isp-lookup", "off"]), "{v:?}");
+        o.isp_lookup = Some(true);
+        let v = as_strings(&build_launch_arguments(&o));
+        assert!(v.windows(2).any(|w| w == ["--isp-lookup", "auto"]), "{v:?}");
+    }
+
+    #[test]
+    fn runner_parses_isp_lookup_flag() {
+        // Service argv uses OsString; keep the mapping in sync with installer.
+        assert_eq!(
+            bosphorus_ui::paths::parse_isp_lookup_arg("off"),
+            Some(false)
+        );
     }
 
     #[test]

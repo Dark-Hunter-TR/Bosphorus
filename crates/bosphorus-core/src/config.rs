@@ -39,19 +39,30 @@ pub struct EvasionConfig {
     /// request / TLS handshake) are captured. GoodbyeDPI preset value: 1200.
     pub max_payload_filter: u16,
 
-    /// TCP ports the capture filter and the outbound-ClientHello gate treat as
-    /// TLS. Defaults to [`DEFAULT_TLS_PORTS`]. An empty list is treated as
+    /// TLS ports used for QUIC capture/block scopes and for the port-restricted
+    /// TLS mode when [`capture_all_tls_ports`](Self::capture_all_tls_ports) is
+    /// disabled. Defaults to [`DEFAULT_TLS_PORTS`]. An empty list is treated as
     /// `[443]` by the filter builder.
     pub tls_ports: Vec<u16>,
+
+    /// Handle TLS ClientHello / verdict traffic on **any TCP port**, not only
+    /// [`tls_ports`](Self::tls_ports). Defaults to `true` so Windows and Linux
+    /// behave like a port-agnostic TLS interceptor: the filter only selects
+    /// TLS handshake/record bytes and connection signals, so non-HTTP TLS
+    /// services (custom ports, games, mail, etc.) are discovered too. Set to
+    /// `false` to keep the old explicit-port allowlist.
+    pub capture_all_tls_ports: bool,
 
     /// Legacy single-IP DNS upstream field; kept for backwards-compatible
     /// config construction (`Some(ip)` redirects UDP/53 to `(ip, 1253)`).
     pub dns_upstream: Option<IpAddr>,
 
-    /// How outbound UDP/53 DNS queries are handled. Defaults to
-    /// [`DnsPolicy::Off`]: DNS interception is **not implemented** (see
-    /// [`filter::build`](crate::filter::build)), so any other value is rejected
-    /// at startup instead of pretending to bypass ISP DNS hijacking.
+    /// How outbound UDP/53 DNS queries are handled.
+    ///
+    /// [`DnsPolicy::Auto`] captures UDP/53 and repairs poisoned/sinkhole A and
+    /// AAAA answers by comparing them with a trusted resolver (DoH on Windows).
+    /// [`DnsPolicy::Off`] leaves DNS untouched. [`DnsPolicy::Custom`] is not
+    /// implemented and is rejected by [`filter::build`](crate::filter::build).
     pub dns: DnsPolicy,
 
     /// What to do about HTTP/3. See [`QuicPolicy`].
@@ -91,6 +102,7 @@ impl Default for EvasionConfig {
         Self {
             max_payload_filter: 1200,
             tls_ports: DEFAULT_TLS_PORTS.to_vec(),
+            capture_all_tls_ports: true,
             dns_upstream: None,
             dns: DnsPolicy::default(),
             quic: QuicPolicy::default(),
@@ -118,9 +130,17 @@ impl EvasionConfig {
         }
     }
 
-    /// True if `port` is one this engine mutates ClientHellos on.
+    /// True if `port` is in the explicit TLS port set (used for QUIC scopes
+    /// and the port-restricted TLS mode).
     pub fn is_tls_port(&self, port: u16) -> bool {
         self.effective_tls_ports().contains(&port)
+    }
+
+    /// True if a TCP ClientHello on `port` should be handled: every port in
+    /// the default port-agnostic mode, or only [`tls_ports`](Self::tls_ports)
+    /// when [`capture_all_tls_ports`](Self::capture_all_tls_ports) is off.
+    pub fn handles_tls_port(&self, port: u16) -> bool {
+        self.capture_all_tls_ports || self.is_tls_port(port)
     }
 
     /// True if any override is set (discovery grid should be a single entry).
@@ -140,17 +160,15 @@ impl EvasionConfig {
 }
 
 /// How outbound UDP/53 DNS queries are treated.
-///
-/// Only [`DnsPolicy::Off`] is implemented today. `Auto`/`Custom` exist so a
-/// config written for the intended feature fails loudly (instead of silently
-/// doing nothing) and so the enum stays stable for a future implementation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum DnsPolicy {
-    /// Do not intercept UDP/53 (the only implemented policy).
+    /// Do not intercept UDP/53.
     #[default]
     Off,
-    /// Reserved: redirect public-domain UDP/53 queries to non-53 public DNS
-    /// resolvers with automatic failover. Currently rejected at startup.
+    /// Guard A/AAAA answers automatically: compare captured responses with a
+    /// trusted resolver and rewrite poisoned or sinkhole answers. The trusted
+    /// resolver is injected by the platform runtime (DNS-over-HTTPS on
+    /// Windows); without one the engine fails open and forwards DNS unchanged.
     Auto,
     /// Reserved: redirect public-domain UDP/53 queries to a user-specified
     /// `ip:port`. Currently rejected at startup.

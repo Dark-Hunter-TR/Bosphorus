@@ -7,27 +7,85 @@ use anyhow::{Context, Result};
 use bosphorus_core::{Engine, EvasionConfig, PacketSource, ProfilePaths};
 use bosphorus_linux::netwatch::NetWatch;
 use bosphorus_linux::nfqueue::{NfQueueConfig, NfQueuePair};
+use bosphorus_ui::event_ring::EventRing;
+use bosphorus_ui::ipc::{self, IpcServer, SnapshotProvider};
+use bosphorus_ui::isp_lookup::{self, IspWorker};
+use bosphorus_ui::paths;
+use bosphorus_ui::snapshot::RuntimeProvider;
+use bosphorus_ui::tui::{run_profiles, TuiOptions};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn state_dir() -> PathBuf {
+fn data_dir() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
         .unwrap_or_else(std::env::temp_dir)
         .join("bosphorus")
-        .join("profiles")
+}
+
+fn state_dir() -> PathBuf {
+    data_dir().join("profiles")
+}
+
+fn is_root() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+
+fn service_installed() -> bool {
+    PathBuf::from("/etc/systemd/system/bosphorus.service").exists()
+        || PathBuf::from("/usr/lib/systemd/system/bosphorus.service").exists()
+        || PathBuf::from("/run/bosphorus/bosphorus.sock").exists()
 }
 
 fn usage() {
     eprintln!("bosphorus {VERSION} (Linux)");
     eprintln!("Usage:");
     eprintln!("  bosphorus --version");
-    eprintln!("  sudo bosphorus run [--queue N] [--profile-dir DIR]");
+    eprintln!("  bosphorus tui [--ascii] [--plain] [--profile-dir DIR]");
+    eprintln!("  sudo bosphorus run [--queue N] [--isp-lookup auto|off] [--profile-dir DIR]");
+    eprintln!("  sudo bosphorus run --service   (systemd service mode)");
     eprintln!();
     eprintln!("The run command expects the bundled host-local nftables rules to queue");
     eprintln!("TLS handshake/teardown traffic and outbound QUIC attempts to the selected");
     eprintln!("NFQUEUE number.");
+}
+
+fn run_tui(args: &[String]) -> Result<()> {
+    let ascii =
+        args.iter().any(|a| a == "--ascii") || std::env::var_os("BOSPHORUS_ASCII").is_some();
+    let plain =
+        args.iter().any(|a| a == "--plain") || std::env::var_os("BOSPHORUS_PLAIN").is_some();
+    let profile_dir = args
+        .iter()
+        .position(|a| a == "--profile-dir")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from);
+    let opts = TuiOptions {
+        ascii,
+        plain,
+        profile_dir_override: profile_dir,
+        service_installed: service_installed(),
+        elevated: is_root(),
+        request_elevation: None,
+    };
+    run_profiles(opts)
+}
+
+struct RuntimeGuard {
+    server: Option<IpcServer>,
+    worker: Option<IspWorker>,
+}
+
+impl Drop for RuntimeGuard {
+    fn drop(&mut self) {
+        if let Some(mut worker) = self.worker.take() {
+            worker.stop();
+        }
+        if let Some(mut server) = self.server.take() {
+            server.stop();
+        }
+    }
 }
 
 fn main() -> Result<()> {
@@ -35,6 +93,9 @@ fn main() -> Result<()> {
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("bosphorus {VERSION} (core {})", bosphorus_core::VERSION);
         return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("tui") {
+        return run_tui(&args);
     }
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
@@ -45,7 +106,7 @@ fn main() -> Result<()> {
 
     if args.first().map(String::as_str) != Some("run") {
         usage();
-        anyhow::bail!("missing command: run");
+        anyhow::bail!("missing command: run or tui");
     }
 
     let queue_num = args
@@ -60,11 +121,21 @@ fn main() -> Result<()> {
         .find(|w| w[0] == "--profile-dir")
         .map(|w| PathBuf::from(&w[1]))
         .unwrap_or_else(state_dir);
+    let service_mode = args.iter().any(|a| a == "--service");
+    let isp_lookup = args
+        .windows(2)
+        .find(|w| w[0] == "--isp-lookup")
+        .map(|w| {
+            paths::parse_isp_lookup_arg(&w[1])
+                .ok_or_else(|| anyhow::anyhow!("unknown --isp-lookup value {:?}", w[1]))
+        })
+        .transpose()?;
 
     let identity = bosphorus_linux::netkey::compute();
+    let (initial_key, initial_human) = (identity.key.clone(), identity.human.clone());
     let cfg = EvasionConfig {
         profile: Some(ProfilePaths {
-            dir: profile_dir,
+            dir: profile_dir.clone(),
             net_key: identity.key,
         }),
         ..Default::default()
@@ -82,6 +153,50 @@ fn main() -> Result<()> {
     let shutdown = source.shutdown_handle();
     ctrlc::set_handler(move || shutdown.request()).context("installing Ctrl-C handler")?;
 
+    let data_root = profile_dir
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| profile_dir.clone());
+    let enabled = paths::resolve_isp_lookup(isp_lookup, &data_root);
+    let events = Arc::new(EventRing::new(600));
+    engine.set_event_sink(Arc::clone(&events) as Arc<dyn bosphorus_core::EngineEventSink>);
+    let provider: Arc<dyn SnapshotProvider> = Arc::new(RuntimeProvider::new(
+        Arc::clone(&engine),
+        events,
+        VERSION,
+        "linux",
+        service_mode,
+        None,
+        enabled,
+    ));
+    let endpoint = if service_mode {
+        ipc::service_endpoint()
+    } else {
+        ipc::user_endpoint()
+    };
+    let server = match ipc::start_server(provider, endpoint, service_mode) {
+        Ok(server) => Some(server),
+        Err(error) => {
+            tracing::warn!(error = %error, "IPC server unavailable; TUI will fall back to saved profiles");
+            None
+        }
+    };
+    let identity_fn: Arc<dyn Fn() -> (String, String) + Send + Sync> = Arc::new(|| {
+        let id = bosphorus_linux::netkey::compute();
+        (id.key, id.human)
+    });
+    let worker = isp_lookup::spawn_worker(
+        profile_dir,
+        enabled,
+        initial_key,
+        initial_human,
+        identity_fn,
+    );
+    let _runtime_guard = RuntimeGuard {
+        server,
+        worker: Some(worker),
+    };
+
     let tick_engine = Arc::clone(&engine);
     let ticker = std::thread::Builder::new()
         .name("bosphorus-tick".into())
@@ -98,6 +213,7 @@ fn main() -> Result<()> {
 
     tracing::info!(queue = queue_num, "Bosphorus Linux runtime started");
     let result = engine.run_main(&mut source, &mut sink, &bosphorus_core::StopFlag::new());
+    drop(_runtime_guard);
     engine.persist_now();
     let shutdown_result = source.shutdown();
     TICK_STOP.store(true, std::sync::atomic::Ordering::Release);

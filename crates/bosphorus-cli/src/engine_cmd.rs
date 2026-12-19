@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bosphorus_core::config::QuicPolicy;
+use bosphorus_core::config::{DnsPolicy, QuicPolicy};
 use bosphorus_core::strategy::{
     DefaultGenerator, DesyncMethod, FakePayload, FakeSpec, FragmentSpec, OverlapFill, SendOrder,
     SplitAnchor, Strategy, TtlPolicy, ACK_DELTA, SEQ_DELTA,
@@ -166,6 +166,7 @@ pub fn build_engine(cfg: EvasionConfig, strategy: Option<Strategy>) -> Engine {
 fn cfg_for(enable_overlap: bool) -> EvasionConfig {
     EvasionConfig {
         enable_overlap_disorder: enable_overlap,
+        dns: DnsPolicy::Auto,
         ..Default::default()
     }
 }
@@ -497,6 +498,13 @@ pub fn check_filters() -> anyhow::Result<()> {
         // Every shipped filter string gets checked, not just the ones today's
         // defaults happen to build.
         (
+            "dns=auto",
+            EvasionConfig {
+                dns: DnsPolicy::Auto,
+                ..Default::default()
+            },
+        ),
+        (
             "quic=off",
             EvasionConfig {
                 quic: QuicPolicy::Off,
@@ -601,6 +609,11 @@ pub struct EngineOpts {
     pub isp: Option<String>,
     /// How to treat HTTP/3 (`--quic`).
     pub quic: QuicPolicy,
+    /// How to treat DNS answers (`--dns`). `None` uses the runtime default
+    /// (auto/trusted-DoH guard).
+    pub dns: Option<DnsPolicy>,
+    /// Enable/disable the display-only ISP label lookup (`--isp-lookup`).
+    pub isp_lookup: Option<bool>,
 }
 
 pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
@@ -611,10 +624,21 @@ pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
         profile_dir: profile_dir_override,
         isp,
         quic,
+        dns,
+        isp_lookup,
     } = opts;
-    init_tracing();
+    let forced_mode = strategy.is_some();
+    let dashboard_logs = if crate::dashboard::enabled() {
+        let logs = crate::dashboard::LogBuffer::new();
+        crate::dashboard::init_tracing_to_buffer(logs.clone());
+        Some(logs)
+    } else {
+        init_tracing();
+        None
+    };
     let mut cfg = cfg_for(enable_overlap);
     cfg.quic = quic;
+    cfg.dns = dns.unwrap_or(DnsPolicy::Auto);
 
     // Persistence: discovery runs only (forced `--strategy` runs stay in-memory).
     let mut profile_src = None;
@@ -623,7 +647,7 @@ pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
     let net_human = if strategy.is_none() {
         let identity = crate::netkey::compute();
         let (human, key) = (identity.human, identity.key);
-        let (dir, src) = resolve_profile_dir(profile_dir_override, &key);
+        let (dir, src) = resolve_profile_dir(profile_dir_override.clone(), &key);
         profile_src = Some(src);
         store_ctx = Some((dir.clone(), key.clone()));
         cfg.profile = Some(ProfilePaths { dir, net_key: key });
@@ -643,7 +667,17 @@ pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
     // Build the engine now (before touching the driver) so `--engine` without
     // `--strategy` genuinely runs auto-discovery and the mode is visible even
     // on a non-elevated smoke run.
+    let dns_guard_active = cfg.dns == DnsPolicy::Auto;
     let engine = build_engine(cfg, strategy);
+    if dns_guard_active {
+        engine.set_dns_resolver(Arc::new(crate::doh::WindowsDohResolver::new()));
+        let flushed = crate::doh::flush_system_dns_cache();
+        tracing::info!(
+            target: "bosphorus::dns",
+            flushed_system_cache = flushed,
+            "trusted DoH DNS guard active — poisoned A/AAAA answers are repaired"
+        );
+    }
     if engine.is_discovery() {
         println!("{}", crate::i18n::engine_mode_auto(engine.grid_len()));
         if let (Some(p), Some(human)) = (engine.config().profile.as_ref(), &net_human) {
@@ -749,6 +783,34 @@ pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
     let mut sink = WinDivertSink { h: Arc::clone(&h) };
     let engine = Arc::new(engine);
 
+    let ui_profile_dir = store_ctx
+        .as_ref()
+        .map(|(d, _)| d.clone())
+        .or_else(|| profile_dir_override.clone())
+        .unwrap_or_else(user_profile_dir);
+    let ui_data_root = ui_profile_dir
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| ui_profile_dir.clone());
+    let ui_net = store_ctx
+        .as_ref()
+        .and_then(|(_, key)| net_human.as_ref().map(|human| (key.clone(), human.clone())));
+    let _runtime_ui = match crate::runtime_ui::attach(
+        Arc::clone(&engine),
+        ui_profile_dir,
+        &ui_data_root,
+        ui_net,
+        false,
+        None,
+        isp_lookup,
+    ) {
+        Ok(g) => Some(g),
+        Err(e) => {
+            tracing::warn!(target: "bosphorus::net", error = %e, "runtime IPC server unavailable");
+            None
+        }
+    };
+
     // Tick thread: sweep idle flows + resolve verdict timeouts at Linux parity (4 Hz).
     {
         let engine = Arc::clone(&engine);
@@ -790,7 +852,18 @@ pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
         None
     };
 
+    let _dashboard = dashboard_logs.map(|logs| {
+        crate::dashboard::DashboardGuard::spawn(
+            Arc::clone(&engine),
+            logs,
+            std::time::Instant::now(),
+            forced_mode,
+        )
+    });
+
     let run = engine.run_main(&mut src, &mut sink, &stop);
+    drop(_dashboard); // restore the normal screen before printing the summary
+    drop(_runtime_ui); // stop IPC/ISP worker before the final profile flush
     drop(_netwatch); // stop callbacks before the final flush
     engine.persist_now(); // flush the discovery profile even on a run error
 

@@ -14,9 +14,10 @@ The Linux crate currently provides:
 **The Linux packet engine is partially implemented.** It now has an initial
 NFQUEUE source/sink with queue-scoped pending packet IDs and ACCEPT/DROP/
 replacement-payload verdicts, a marked raw IPv4/IPv6 sender for generated
-batches, and IPv4/IPv6 TCP/UDP checksum repair. The IPv6 sender currently
-supports outbound TCP/UDP packets without extension headers and lets the kernel
-construct the base IPv6 header. A first Linux CLI/runtime now exists in `bosphorus-linux-cli`. It binds the
+batches, and IPv4/IPv6 TCP/UDP checksum repair. The IPv6 sender supports
+outbound TCP/UDP packets, including Hop-by-Hop / Routing / Destination Options
+/ AH extension headers (the raw socket is opened with the first next-header
+type and the kernel constructs the base IPv6 header). A first Linux CLI/runtime now exists in `bosphorus-linux-cli`. It binds the
 NFQUEUE backend, runs the shared engine, periodically ticks discovery, watches
 route changes, persists profiles under the XDG state directory, and handles
 SIGINT/SIGTERM-style Ctrl-C shutdown. A systemd unit template and a dedicated
@@ -28,6 +29,18 @@ The runtime and package definitions are still experimental: the end-to-end
 packet path, firewall rollback, checksum/offload edge cases, and clean
 installation/removal have not yet passed network-namespace integration tests.
 Do not treat this as production-ready DPI-bypass software.
+
+The same ratatui terminal UI is available on Linux with `bosphorus tui`
+(keyboard, optional mouse, `--ascii`, and plain-text fallback). The systemd
+unit runs `bosphorus run --service`, which publishes live snapshots and logs on
+the root/administrator-only Unix socket `/run/bosphorus/bosphorus.sock`
+(`RuntimeDirectory=bosphorus`, mode 0700, socket mode 0600). Interactive
+`bosphorus run` publishes on `$XDG_RUNTIME_DIR/bosphorus.sock`; without socket
+access the TUI still starts and reads the saved profile stores, with a notice.
+The display-only ISP label lookup and all data sent to its providers are
+documented in [ISP lookup and TUI data sources](isp-lookup.md). Linux runtime behavior of
+these features is not exercised by the Windows build machine and must be
+verified on a Linux host or CI run.
 
 The bundled `nftables.nft` deliberately queues only the packets the engine
 can act on: TCP SYN-ACK/RST/FIN, TLS handshake records, short inbound

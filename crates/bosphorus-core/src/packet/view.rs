@@ -58,6 +58,12 @@ impl<'a> PacketView<'a> {
         }
         let ttl = raw[8];
         let protocol = raw[9];
+        // Any IPv4 fragment (MF or non-zero fragment offset) is passed through
+        // untouched: a single fragment is not a complete L4/TLS record and
+        // mutating it would corrupt the flow.
+        if u16::from_be_bytes([raw[6], raw[7]]) & 0x3fff != 0 {
+            return Err(CoreError::Parse("fragmented IPv4 packet"));
+        }
         let src_ip = IpAddr::V4(Ipv4Addr::new(raw[12], raw[13], raw[14], raw[15]));
         let dst_ip = IpAddr::V4(Ipv4Addr::new(raw[16], raw[17], raw[18], raw[19]));
         let (l4_hdr, payload) = parse_l4(raw, ihl, protocol)?;
@@ -101,13 +107,11 @@ impl<'a> PacketView<'a> {
                         .checked_add(len)
                         .ok_or(CoreError::Parse("IPv6 ext header overflow"))?;
                 }
-                // Fragment(44): fixed 8 bytes
+                // Fragment(44): fixed 8 bytes. Fragments are not reassembled,
+                // so pass them through untouched rather than treating a partial
+                // fragment as a full TCP/TLS record.
                 44 => {
-                    let hdr = raw
-                        .get(off..off + 8)
-                        .ok_or(CoreError::Parse("truncated IPv6 fragment header"))?;
-                    next = hdr[0];
-                    off += 8;
+                    return Err(CoreError::Parse("fragmented IPv6 packet"));
                 }
                 // Authentication Header(51): (payload_len+2)*4 bytes
                 51 => {
@@ -424,5 +428,22 @@ mod tests {
         assert!(PacketView::parse(&[0x45, 0x00]).is_err()); // truncated v4
         assert!(PacketView::parse(&[0x40, 0, 0, 0]).is_err()); // truncated v6
         assert!(PacketView::parse(&[0x35, 0, 0, 0]).is_err()); // version 3
+    }
+
+    #[test]
+    fn rejects_ipv4_and_ipv6_fragments() {
+        let mut v4 = v4_tcp_clienthello();
+        v4[6..8].copy_from_slice(&0x2000u16.to_be_bytes()); // MF set
+        assert!(PacketView::parse(&v4).is_err());
+
+        // IPv6 base header with a fragment extension header (next header 44).
+        let mut v6 = Vec::new();
+        v6.extend_from_slice(&[0x60, 0, 0, 0, 0, 0]);
+        v6.push(44); // fragment header
+        v6.push(64);
+        v6.extend_from_slice(&[0u8; 32]); // src + dst
+        v6.extend_from_slice(&[6, 0, 0, 1, 0, 0, 0, 0]); // next=TCP, offset=0
+        v6.extend_from_slice(&[0u8; 20]); // TCP bytes
+        assert!(PacketView::parse(&v6).is_err());
     }
 }

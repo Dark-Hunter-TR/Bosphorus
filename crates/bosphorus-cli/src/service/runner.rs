@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use bosphorus_core::config::QuicPolicy;
+use bosphorus_core::config::{DnsPolicy, QuicPolicy};
 use bosphorus_core::{filter, Engine, EvasionConfig, NetKeyFn, ProfilePaths, StopFlag};
 use bosphorus_divert::{compile_filter, Layer, OpenFlags, Param, WinDivertHandle};
 use windows_service::service::{
@@ -45,6 +45,7 @@ fn run_service(arguments: Vec<OsString>) -> anyhow::Result<()> {
         enable_overlap,
         quic,
         profile_dir,
+        isp_lookup,
     } = parse_args(&arguments);
     crate::i18n::set(lang);
     let _guard = crate::logging::init(crate::logging::LogSink::ServiceFile {
@@ -128,11 +129,12 @@ fn run_service(arguments: Vec<OsString>) -> anyhow::Result<()> {
         let mut cfg = EvasionConfig {
             enable_overlap_disorder: enable_overlap,
             quic,
+            dns: DnsPolicy::Auto,
             ..Default::default()
         };
         cfg.profile = Some(ProfilePaths {
-            dir: profile_dir,
-            net_key: key,
+            dir: profile_dir.clone(),
+            net_key: key.clone(),
         });
 
         let filters = filter::build(&cfg).map_err(|e| anyhow::anyhow!("filter build: {e}"))?;
@@ -177,6 +179,26 @@ fn run_service(arguments: Vec<OsString>) -> anyhow::Result<()> {
 
         let provider: NetKeyFn = Arc::new(crate::netkey::compute);
         let engine = Arc::new(Engine::with_live_netkey(cfg, provider));
+        engine.set_dns_resolver(Arc::new(crate::doh::WindowsDohResolver::new()));
+        let _ = crate::doh::flush_system_dns_cache();
+        let _runtime_ui = match crate::runtime_ui::attach(
+            Arc::clone(&engine),
+            profile_dir.clone(),
+            &super::data_dir(),
+            Some((key.clone(), human.clone())),
+            true,
+            Some(super::logs_dir()),
+            isp_lookup,
+        ) {
+            Ok(guard) => Some(guard),
+            Err(e) => {
+                eventlog::warn(
+                    eventlog::ID_OPEN_FAILED,
+                    &format!("IPC server unavailable: {e}; TUI will fall back to saved profiles"),
+                );
+                None
+            }
+        };
         eventlog::info(
             eventlog::ID_STARTED,
             &format!("service started — capture active (net {human})"),
@@ -220,6 +242,7 @@ fn run_service(arguments: Vec<OsString>) -> anyhow::Result<()> {
         };
         let run = engine.run_main(&mut src, &mut sink, &stop);
 
+        drop(_runtime_ui);
         drop(_netwatch);
         engine.persist_now();
         if let Err(e) = run {
@@ -249,6 +272,7 @@ pub struct ServiceArgs {
     pub enable_overlap: bool,
     pub quic: QuicPolicy,
     pub profile_dir: Option<PathBuf>,
+    pub isp_lookup: Option<bool>,
 }
 
 fn parse_args(args: &[OsString]) -> ServiceArgs {
@@ -270,11 +294,15 @@ fn parse_args(args: &[OsString]) -> ServiceArgs {
         }),
         None => QuicPolicy::default(),
     };
+    let isp_lookup = pos_value(args, "--isp-lookup")
+        .and_then(|s| s.to_str())
+        .and_then(bosphorus_ui::paths::parse_isp_lookup_arg);
     ServiceArgs {
         lang,
         enable_overlap: args.iter().any(|a| a == OsStr::new("--enable-overlap")),
         quic,
         profile_dir: pos_value(args, "--profile-dir").map(PathBuf::from),
+        isp_lookup,
     }
 }
 

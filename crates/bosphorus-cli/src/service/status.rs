@@ -43,11 +43,14 @@ fn newest_profile_in(dir: &std::path::Path) -> Option<(String, u64)> {
         if entry.path().extension() != Some(OsStr::new("json")) {
             continue;
         }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("dns-sinkholes-") || name.starts_with("isp-") {
+            continue;
+        }
         let Ok(mtime) = entry.metadata().and_then(|m| m.modified()) else {
             continue;
         };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if best.as_ref().map_or(true, |(_, t)| mtime > *t) {
+        if best.as_ref().is_none_or(|(_, t)| mtime > *t) {
             best = Some((name, mtime));
         }
     }

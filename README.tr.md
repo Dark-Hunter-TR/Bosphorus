@@ -691,15 +691,20 @@ Get-ChildItem "$env:ProgramData\Bosphorus\profiles\*.json" | Select Name, LastWr
 
 ## Sınırlamalar ve kapsam dışı
 
-- **Windows çalışma zamanı**, yalnızca yapılandırılmış TLS portlarında (varsayılan olarak 443 ve Cloudflare'ın HTTPS alternatif portları 2053, 2083, 2087, 2096 ve 8443) TCP üzerinden TLS trafiğini işler. Düz HTTP ve diğer portlardaki TLS varsayılan olarak işlenmez.
+- **Windows ve Linux çalışma zamanları** TCP üzerinden TLS trafiğini **her portta** işler: filtre yalnızca TLS handshake/record baytları ile bağlantı sinyallerini seçer, böylece özel portlardaki TLS servisleri de keşfedilir. Düz HTTP işlenmez. QUIC/HTTP-3 yakalama kapsamı yapılandırılmış TLS portlarını (varsayılan 443, 2053, 2083, 2087, 2096, 8443) kullanır. IPv4 ve IPv6 birlikte desteklenir; IPv4/IPv6 parçaları yeniden birleştirilmez ve dokunulmadan geçirilir.
 - **Linux çalışma zamanı deneysel durumdadır** ve henüz doğrulanmamış, daha sınırlı bir paket işleme yoluna sahiptir. Ayrıntılar için [Linux destek notlarına](docs/linux-support.md) bakın.
 - **QUIC/HTTP-3 atlatılmaz, reddedilir.** Bosphorus engelli bir siteyi TCP'ye
   geri düşürebilir ([QUIC politikası](#quic-ve-http3)) — orada bir stratejisi
   vardır — ama QUIC'in kendisi için bir atlatma stratejisi yoktur, çünkü QUIC
   el sıkışmasındaki isim şifrelidir ve bölünecek ya da gölgelenecek bir şey
   kalmaz.
-- **DNS** yönlendirmesi henüz uygulanmadı; DNS bazlı engelleme yalnızca
-  gözlemlenebilir, düzeltilmez.
+- **DNS**: Windows çalışma zamanı `--dns auto` (varsayılan) ile UDP/53
+  A/AAAA yanıtlarını güvenilir DoH kaynaklarıyla (IP-literal uç noktalar,
+  sertifika doğrulamalı) karşılaştırır; zehirli/sinkhole yanıtları düzeltir,
+  öğrendiği sinkhole IP'lerini izler ve başarısız DoH sorgularında trafiği
+  olduğu gibi geçirir. `--dns off` DNS'e dokunmaz. Özel DNS sunucusu
+  yönlendirmesi ve Linux çalışma zamanında güvenilir DoH sağlayıcısı henüz
+  bağlı değildir.
 - **IP katmanı parçalama** değerlendirildi ve bilinçli olarak rafa
   kaldırıldı (karadelik riski yüksek ve desteklenen platformlarda henüz doğrulanmadı).
 - **Domain fronting** kapsam dışıdır — yalnızca paket manipülasyonunun tek

@@ -249,4 +249,74 @@ mod tests {
         let mut meta = CaptureMeta::default();
         assert!(recalculate(&mut packet, &mut meta, ChecksumWhich::L4).is_err());
     }
+
+    #[test]
+    fn repairs_ipv6_tcp_checksum() {
+        let mut packet = vec![0u8; 40 + 20];
+        packet[0] = 0x60;
+        packet[4..6].copy_from_slice(&20u16.to_be_bytes());
+        packet[6] = 6;
+        packet[7] = 64;
+        packet[8..24].copy_from_slice(
+            &"2001:db8::1"
+                .parse::<std::net::Ipv6Addr>()
+                .unwrap()
+                .octets(),
+        );
+        packet[24..40].copy_from_slice(
+            &"2606:4700:4700::1111"
+                .parse::<std::net::Ipv6Addr>()
+                .unwrap()
+                .octets(),
+        );
+        packet[40..60].copy_from_slice(&[
+            0x30, 0x39, 0x01, 0xbb, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, 0x10, 0xff, 0xff, 0, 0, 0, 0,
+        ]);
+        let mut meta = CaptureMeta {
+            ipv6: true,
+            ..CaptureMeta::default()
+        };
+        recalculate(&mut packet, &mut meta, ChecksumWhich::IpAndL4).unwrap();
+        assert!(meta.tcp_checksum_valid);
+        let mut pseudo = packet[8..40].to_vec();
+        pseudo.extend_from_slice(&20u32.to_be_bytes());
+        pseudo.extend_from_slice(&[0, 0, 0, 6]);
+        pseudo.extend_from_slice(&packet[40..]);
+        assert!(checksum_is_zero(&pseudo));
+    }
+
+    #[test]
+    fn repairs_ipv6_tcp_checksum_with_hop_by_hop_header() {
+        let mut packet = vec![0u8; 40 + 8 + 20];
+        packet[0] = 0x60;
+        packet[4..6].copy_from_slice(&28u16.to_be_bytes());
+        packet[6] = 0; // Hop-by-Hop
+        packet[7] = 64;
+        packet[8..24].copy_from_slice(
+            &"2001:db8::1"
+                .parse::<std::net::Ipv6Addr>()
+                .unwrap()
+                .octets(),
+        );
+        packet[24..40].copy_from_slice(
+            &"2606:4700:4700::1111"
+                .parse::<std::net::Ipv6Addr>()
+                .unwrap()
+                .octets(),
+        );
+        packet[40..48].copy_from_slice(&[6, 0, 0, 0, 0, 0, 0, 0]);
+        packet[48..68].copy_from_slice(&[
+            0x30, 0x39, 0x01, 0xbb, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, 0x10, 0xff, 0xff, 0, 0, 0, 0,
+        ]);
+        let mut meta = CaptureMeta {
+            ipv6: true,
+            ..CaptureMeta::default()
+        };
+        recalculate(&mut packet, &mut meta, ChecksumWhich::L4).unwrap();
+        let mut pseudo = packet[8..40].to_vec();
+        pseudo.extend_from_slice(&20u32.to_be_bytes());
+        pseudo.extend_from_slice(&[0, 0, 0, 6]);
+        pseudo.extend_from_slice(&packet[48..]);
+        assert!(checksum_is_zero(&pseudo));
+    }
 }

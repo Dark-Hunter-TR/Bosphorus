@@ -528,7 +528,18 @@ software, not a production-ready replacement for the Windows runtime. See
 bosphorus <command> [options]
 ```
 
-**`--engine [--secs N] [--strategy S] [--enable-overlap] [--quic P] [--profile-dir DIR] [--isp NAME]`**
+**`tui [--ascii] [--plain] [--profile-dir DIR]`**
+*No elevation needed to start.* Opens the modern terminal UI: detected ISPs
+and network profiles, per-site strategy/learning/verification/status details,
+profile file paths and a live log panel. Service live data requires elevation
+for the service IPC connection; if elevation is declined or no service/engine
+is running, the TUI still starts with the accessible profile stores and shows
+what is unavailable. `--ascii` uses ASCII borders; `--plain` uses the
+plain-text fallback (also selected for non-TTY output and `TERM=dumb`). The
+TUI and the display-label lookup are documented in
+[docs/isp-lookup.md](docs/isp-lookup.md).
+
+**`--engine [--secs N] [--strategy S] [--enable-overlap] [--quic P] [--dns auto|off] [--isp-lookup auto|off] [--profile-dir DIR] [--isp NAME]`**
 *Needs Administrator.* Runs the engine. With no `--strategy`, this is full
 auto-discovery with per-network persistence and live network-switch
 handling. With `--strategy`, it forces one fixed strategy instead (not tied
@@ -536,7 +547,10 @@ to any network, not saved). `--secs N` stops automatically after N seconds —
 otherwise, stop it with `Ctrl+C`. `--profile-dir` overrides where profiles
 are read and written. `--isp NAME` opts into the [ISP seed pool](#isp-seed-pool---isp-name-opt-in).
 `--quic off|blocked|all` picks the [QUIC policy](#quic-and-http3) (default
-`blocked`).
+`blocked`). `--isp-lookup off` disables the display-only ISP name lookup;
+`--isp-lookup auto` re-enables it. The same setting can be set in
+`settings.json` or `BOSPHORUS_ISP_LOOKUP=off`; see
+[docs/isp-lookup.md](docs/isp-lookup.md) for what is sent.
 
 **`--check-filters`**
 *No elevation needed.* Builds the WinDivert filter strings and checks their
@@ -613,6 +627,7 @@ bosphorus --engine --strategy grid:0              # whatever the first grid entr
 # Install: creates and starts the "Bosphorus" service (LocalSystem,
 # auto-start, restart-on-failure). Checks the driver loads first.
 bosphorus service install [--lang en|tr] [--enable-overlap] [--quic P]
+                          [--isp-lookup auto|off]
                           [--profile-dir <path>] [--install-dir <path>]
                           [--start auto|demand] [--force]
 
@@ -637,6 +652,8 @@ bosphorus service run                   # SCM entry point only, not for interact
 |---|---|
 | `assets/WinDivert-2.2.2-A/x64/` | The WinDivert files you supply at build time. |
 | `%LOCALAPPDATA%\Bosphorus\profiles\*.json` | Learned profiles for an interactive `--engine` run, one file per network. |
+| `%LOCALAPPDATA%\Bosphorus\profiles\isp-*.json` | Cached display-only ISP metadata (label, ASN, public IP, lookup status). |
+| `%LOCALAPPDATA%\Bosphorus\settings.json` | User setting file; `{"isp_lookup": false}` disables the display-label lookup. |
 | `%ProgramData%\Bosphorus\profiles\*.json` | The same, for the service (`SYSTEM` can't use `%LOCALAPPDATA%`). |
 | `%ProgramData%\Bosphorus\logs\` | Rotating service log files. |
 | Event Viewer → Windows Logs → Application, provider `Bosphorus` | Service start/stop and driver-failure breadcrumbs. |
@@ -656,6 +673,7 @@ Inspect a running instance from PowerShell:
 Get-Service Bosphorus
 Get-WinEvent -ProviderName Bosphorus
 Get-ChildItem "$env:ProgramData\Bosphorus\profiles\*.json" | Select Name, LastWriteTime
+bosphorus tui
 ```
 
 ## Safety & design decisions
@@ -682,14 +700,18 @@ Get-ChildItem "$env:ProgramData\Bosphorus\profiles\*.json" | Select Name, LastWr
 
 ## Limitations & out of scope
 
-- **The Windows runtime** handles TLS-over-TCP only on the configured TLS ports (443 and Cloudflare's HTTPS alt ports 2053, 2083, 2087, 2096, and 8443 by default). Plain HTTP and TLS on other ports aren't handled by default.
+- **Windows and Linux runtimes** handle TLS-over-TCP on **any port**: the capture filter selects only TLS handshake/record bytes and connection signals, so TLS on custom ports is discovered too. Plain HTTP isn't handled. QUIC/HTTP-3 capture scopes use the configured TLS ports (443, 2053, 2083, 2087, 2096, and 8443 by default). IPv4 and IPv6 are both supported; IPv4/IPv6 fragments are not reassembled and pass through untouched.
 - **The Linux runtime is experimental** and currently has a narrower, still-unvalidated packet path. See [Linux support notes](docs/linux-support.md).
 - **QUIC/HTTP-3 is refused, not bypassed.** Bosphorus can push a blocked site
   back onto TCP (see [the QUIC policy](#quic-and-http3)), where it does have a
   strategy — but it has no evasion strategies for QUIC itself, because the name
   inside a QUIC handshake is encrypted and there is nothing to split or shadow.
-- **DNS** redirection isn't implemented yet; DNS-based blocking is only
-  observable, not corrected.
+- **DNS**: the Windows runtime (`--dns auto`, the default) compares UDP/53
+  A/AAAA answers against trusted DoH sources (IP-literal endpoints with
+  certificate validation), repairs poisoned/sinkhole answers, learns sinkhole
+  IPs, and fails open if DoH is unreachable. `--dns off` leaves DNS alone.
+  Custom DNS-server redirection and a trusted DoH provider for the Linux
+  runtime are not wired up yet.
 - **IP-layer fragmentation** was evaluated and deliberately shelved (too
   much blackhole risk, unverified on Windows).
 - **Domain fronting** is out of scope — it needs cooperation from the client

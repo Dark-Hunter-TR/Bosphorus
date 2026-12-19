@@ -25,6 +25,22 @@ fn port_clause(ports: &[u16], field: &str) -> String {
     format!("({inner})")
 }
 
+/// Exclude the engine's own DoH HTTPS endpoints from TCP capture (IPv4 only;
+/// IPv6 packets pass through this clause untouched). Without this, the packet
+/// loop could wait for a DoH lookup while the lookup's own TLS packets sit in
+/// the capture queue, stalling the first DNS answer until the timeout.
+fn not_doh_clause(cfg: &EvasionConfig, addr_expr: &str) -> String {
+    if cfg.dns != DnsPolicy::Auto {
+        return String::new();
+    }
+    let conds = crate::dns::TRUSTED_DOH_IPV4
+        .iter()
+        .map(|ip| format!("{addr_expr} != {ip}"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    format!(" and (ipv6 or ({conds}))")
+}
+
 /// Build the filter strings from config. String assembly only — call
 /// `bosphorus_divert::compile_filter` to check them against WinDivert.
 pub fn build(cfg: &EvasionConfig) -> Result<Filters, CoreError> {
@@ -34,10 +50,10 @@ pub fn build(cfg: &EvasionConfig) -> Result<Filters, CoreError> {
                 .into(),
         ));
     }
-    if cfg.dns != DnsPolicy::Off {
+    if let DnsPolicy::Custom(_) = cfg.dns {
         return Err(CoreError::Config(format!(
-            "DNS interception is not implemented: --dns {} cannot be honored. \
-             Use --dns off; the engine reports the OS DNS servers instead of rewriting them",
+            "custom DNS upstream is not implemented: --dns {} cannot be honored. \
+             Use --dns auto (trusted DoH comparison) or --dns off",
             cfg.dns.as_arg()
         )));
     }
@@ -49,28 +65,56 @@ pub fn build(cfg: &EvasionConfig) -> Result<Filters, CoreError> {
     // conntrack classifies (0x16 ServerHello, 0x17 app data -> Success, 0x15
     // alert -> TlsError/LateReset). The max-payload clause outside keeps full
     // TLS application-data segments out of the capture path.
-    let inbound = format!(
-        "(inbound and {src_ports} and \
-           ((tcp.Syn and tcp.Ack) or tcp.Rst or tcp.Fin or (tcp.PayloadLength > 0 and (tcp.Payload[0] == 0x16 or tcp.Payload[0] == 0x17 or tcp.Payload[0] == 0x15))) \
-           and ({v4src} or {v6src}))",
-        src_ports = port_clause(ports, "tcp.SrcPort"),
-        v4src = t::NO_LOCALNETS_V4_SRC,
-        v6src = t::NO_LOCALNETS_V6_SRC,
-    );
+    //
+    // Default mode is port-agnostic: the record-byte/signal filter is already
+    // narrow, so TLS on a custom port is discovered exactly like 443/8443.
+    // `capture_all_tls_ports = false` restores the explicit port allowlist.
+    let src_doh = not_doh_clause(cfg, "ip.SrcAddr");
+    let dst_doh = not_doh_clause(cfg, "ip.DstAddr");
+    let inbound = if cfg.capture_all_tls_ports {
+        format!(
+            "(inbound and \
+               ((tcp.Syn and tcp.Ack) or tcp.Rst or tcp.Fin or (tcp.PayloadLength > 0 and (tcp.Payload[0] == 0x16 or tcp.Payload[0] == 0x17 or tcp.Payload[0] == 0x15))) \
+               and ({v4src} or {v6src}){src_doh})",
+            v4src = t::NO_LOCALNETS_V4_SRC,
+            v6src = t::NO_LOCALNETS_V6_SRC,
+            src_doh = src_doh,
+        )
+    } else {
+        format!(
+            "(inbound and {src_ports} and \
+               ((tcp.Syn and tcp.Ack) or tcp.Rst or tcp.Fin or (tcp.PayloadLength > 0 and (tcp.Payload[0] == 0x16 or tcp.Payload[0] == 0x17 or tcp.Payload[0] == 0x15))) \
+               and ({v4src} or {v6src}){src_doh})",
+            src_ports = port_clause(ports, "tcp.SrcPort"),
+            v4src = t::NO_LOCALNETS_V4_SRC,
+            v6src = t::NO_LOCALNETS_V6_SRC,
+            src_doh = src_doh,
+        )
+    };
 
-    // Outbound clause: mirror the Linux nftables capture boundary. Capture
-    // any non-empty TLS handshake record prefix on a configured port; the
+    // Outbound clause: capture any non-empty TLS handshake record prefix; the
     // shared core validates the complete ClientHello before applying a
-    // strategy. Requiring all six handshake bytes here is too strict because
-    // TCP may segment the record header across packets, causing Windows to
-    // miss traffic that Linux delivers to the engine.
-    let outbound = format!(
-        "(outbound and {dst_ports} and tcp.Ack and tcp.PayloadLength > 0 and tcp.Payload[0] == 0x16 \
-           and ({v4dst} or {v6dst}))",
-        dst_ports = port_clause(ports, "tcp.DstPort"),
-        v4dst = t::NO_LOCALNETS_V4_DST,
-        v6dst = t::NO_LOCALNETS_V6_DST,
-    );
+    // strategy. Requiring the full handshake header here would miss TCP-
+    // segmented record headers. Default is port-agnostic; the explicit port
+    // list is only applied in restricted mode.
+    let outbound = if cfg.capture_all_tls_ports {
+        format!(
+            "(outbound and tcp.Ack and tcp.PayloadLength > 0 and tcp.Payload[0] == 0x16 \
+               and ({v4dst} or {v6dst}){dst_doh})",
+            v4dst = t::NO_LOCALNETS_V4_DST,
+            v6dst = t::NO_LOCALNETS_V6_DST,
+            dst_doh = dst_doh,
+        )
+    } else {
+        format!(
+            "(outbound and {dst_ports} and tcp.Ack and tcp.PayloadLength > 0 and tcp.Payload[0] == 0x16 \
+               and ({v4dst} or {v6dst}){dst_doh})",
+            dst_ports = port_clause(ports, "tcp.DstPort"),
+            v4dst = t::NO_LOCALNETS_V4_DST,
+            v6dst = t::NO_LOCALNETS_V6_DST,
+            dst_doh = dst_doh,
+        )
+    };
 
     let mut main =
         format!("(tcp and !impostor and !loopback {maxpayload} and ({inbound} or {outbound}))");
@@ -83,6 +127,16 @@ pub fn build(cfg: &EvasionConfig) -> Result<Filters, CoreError> {
                 .replace("{dst_ports}", &port_clause(ports, "udp.DstPort"))
                 .replace("{v4dst}", t::NO_LOCALNETS_V4_DST)
                 .replace("{v6dst}", t::NO_LOCALNETS_V6_DST),
+        );
+    }
+    if cfg.dns == DnsPolicy::Auto {
+        // DNS poisoning guard: see both queries (prefetch a trusted answer)
+        // and responses (detect + rewrite poisoned answers). No local-net
+        // exclusion here: the home router's DNS is commonly the poisoned one.
+        main.push_str(" or ");
+        main.push_str(
+            "(udp and !impostor and !loopback and \
+             ((outbound and udp.DstPort == 53) or (inbound and udp.SrcPort == 53)))",
         );
     }
 
@@ -291,18 +345,28 @@ mod tests {
     }
 
     #[test]
-    fn dns_policies_other_than_off_are_rejected() {
+    fn dns_auto_is_captured_and_custom_dns_is_rejected() {
         let auto = EvasionConfig {
             dns: DnsPolicy::Auto,
             ..Default::default()
         };
-        let err = match build(&auto) {
-            Ok(_) => panic!("--dns auto must be rejected"),
-            Err(e) => e,
-        };
-        let msg = err.to_string();
-        assert!(msg.contains("not implemented"), "msg: {msg}");
-        assert!(msg.contains("--dns auto"), "msg: {msg}");
+        let s = build(&auto).unwrap().main.into_string().unwrap();
+        assert!(
+            s.contains("udp.DstPort == 53") && s.contains("udp.SrcPort == 53"),
+            "auto DNS must capture queries and responses: {s}"
+        );
+        for ip in crate::dns::TRUSTED_DOH_IPV4 {
+            assert!(
+                s.contains(&format!("ip.SrcAddr != {ip}"))
+                    && s.contains(&format!("ip.DstAddr != {ip}")),
+                "DoH endpoint {ip} must be excluded from TCP capture: {s}"
+            );
+        }
+        assert!(
+            s.contains("and (ipv6 or (ip.DstAddr != 1.1.1.1"),
+            "the DoH exclusion must keep IPv6 traffic untouched: {s}"
+        );
+        assert_eq!(count(&s, '('), count(&s, ')'), "unbalanced: {s}");
 
         let custom = EvasionConfig {
             dns: DnsPolicy::Custom("1.1.1.1:1253".parse().unwrap()),
@@ -322,29 +386,30 @@ mod tests {
     }
 
     #[test]
-    fn default_filter_covers_the_cloudflare_https_alt_ports() {
+    fn default_filter_is_tcp_port_agnostic_and_quic_covers_alt_ports() {
         let s = build(&EvasionConfig::default())
             .unwrap()
             .main
             .into_string()
             .unwrap();
+        assert!(
+            !s.contains("tcp.DstPort == 443") && !s.contains("tcp.SrcPort == 443"),
+            "default TCP TLS capture must not be pinned to a port allowlist: {s}"
+        );
         for p in [443u16, 2053, 2083, 2087, 2096, 8443] {
             assert!(
-                s.contains(&format!("tcp.DstPort == {p}")),
-                "outbound missing {p}: {s}"
-            );
-            assert!(
-                s.contains(&format!("tcp.SrcPort == {p}")),
-                "inbound missing {p}: {s}"
+                s.contains(&format!("udp.DstPort == {p}")),
+                "QUIC capture missing {p}: {s}"
             );
         }
         assert_eq!(count(&s, '('), count(&s, ')'), "unbalanced: {s}");
     }
 
     #[test]
-    fn tls_ports_are_configurable_and_empty_falls_back_to_443() {
+    fn tls_ports_are_configurable_in_restricted_mode_and_empty_falls_back_to_443() {
         let custom = EvasionConfig {
             tls_ports: vec![443, 9443],
+            capture_all_tls_ports: false,
             ..Default::default()
         };
         let s = build(&custom).unwrap().main.into_string().unwrap();
@@ -353,12 +418,29 @@ mod tests {
 
         let cleared = EvasionConfig {
             tls_ports: vec![],
+            capture_all_tls_ports: false,
             ..Default::default()
         };
         let s = build(&cleared).unwrap().main.into_string().unwrap();
         assert!(s.contains("(tcp.DstPort == 443)"));
         assert!(!s.contains("2083"));
         assert_eq!(count(&s, '('), count(&s, ')'));
+    }
+
+    #[test]
+    fn port_agnostic_tls_is_the_default_and_has_no_port_allowlist() {
+        let cfg = EvasionConfig::default();
+        assert!(cfg.capture_all_tls_ports);
+        assert!(cfg.handles_tls_port(443));
+        assert!(cfg.handles_tls_port(9443));
+        assert!(cfg.handles_tls_port(12345));
+
+        let restricted = EvasionConfig {
+            capture_all_tls_ports: false,
+            ..Default::default()
+        };
+        assert!(!restricted.handles_tls_port(9443));
+        assert!(restricted.handles_tls_port(443));
     }
 
     #[test]

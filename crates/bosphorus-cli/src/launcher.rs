@@ -2,9 +2,9 @@
 //!
 //! When `bosphorus.exe` is launched from Explorer — no arguments, and this
 //! process owns its console — there is no shell to type into. Instead of a
-//! plain menu we take over the console with a tiny arrow-key TUI (raw VT
-//! sequences + the Win32 Console API, no framework dependency) offering
-//! "run once" and "install as a service", with a live language toggle.
+//! plain menu we take over the console with the shared ratatui terminal menu
+//! offering "run once", service install/uninstall, status, diagnostics and the
+//! ISP/profile viewer, with a live language toggle.
 //!
 //! Both actions self-elevate through UAC (`ShellExecuteW "runas"`) when the
 //! process is not already Administrator: "run once" re-spawns `--engine` in a
@@ -20,12 +20,7 @@ use std::io::Write;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-use windows::Win32::System::Console::{
-    GetConsoleMode, GetConsoleOutputCP, GetConsoleProcessList, GetStdHandle, ReadConsoleInputW,
-    SetConsoleMode, SetConsoleOutputCP, CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
-    ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
-    INPUT_RECORD, KEY_EVENT, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-};
+use windows::Win32::System::Console::GetConsoleProcessList;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -127,11 +122,13 @@ pub enum ResolvedAction {
 /// The menu contents + cursor. `items_for` is the whole "installed vs not"
 /// branch; keeping it a pure function is what makes it testable.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct MenuModel {
     pub items: Vec<MenuItem>,
     pub cursor: usize,
 }
 
+#[allow(dead_code)]
 impl MenuModel {
     pub fn new(installed: bool) -> Self {
         Self {
@@ -247,7 +244,7 @@ pub fn run() -> anyhow::Result<()> {
     let elevated = is_elevated();
 
     // NB: unlike 4b we do NOT FreeConsole() — the TUI lives in this console.
-    match dispatch_choice(tui_menu(installed), elevated) {
+    match dispatch_choice(tui_menu(installed, elevated), elevated) {
         ResolvedAction::Exit => Ok(()),
 
         ResolvedAction::RunEngineHere => {
@@ -292,6 +289,7 @@ fn install_opts() -> crate::service::install::Opts {
         install_dir: None,
         start_demand: false,
         force: false,
+        isp_lookup: None,
     }
 }
 
@@ -416,37 +414,46 @@ fn pause() {
 /// Inline rows (status, check-filters, profile, folder, about, language) run
 /// without leaving the menu. Falls back to a plain numbered prompt when the
 /// console has no virtual-terminal support.
-fn tui_menu(installed: bool) -> LauncherChoice {
-    let mut guard = match TermGuard::enter() {
-        Ok(g) => g,
-        Err(_) => return plain_menu(installed),
-    };
-    let mut model = MenuModel::new(installed);
+fn tui_menu(installed: bool, elevated: bool) -> LauncherChoice {
     loop {
-        guard.paint(&frame(&model, i18n::get(), installed));
-        let item = match read_key() {
-            Key::Up => {
-                model.up();
-                continue;
+        let model = MenuModel::new(installed);
+        let lang = i18n::get();
+        let subtitle = format!(
+            "{}  |  {}",
+            if installed {
+                i18n::t(Msg::TuiSvcInstalled)
+            } else {
+                i18n::t(Msg::TuiSvcNotInstalled)
+            },
+            match (lang, elevated) {
+                (i18n::Lang::Tr, true) => "Yonetici",
+                (i18n::Lang::Tr, false) => "Standart kullanici",
+                (i18n::Lang::En, true) => "Administrator",
+                (i18n::Lang::En, false) => "Standard user",
             }
-            Key::Down => {
-                model.down();
-                continue;
-            }
-            Key::Char('l') | Key::Char('L') => MenuItem::ToggleLang,
-            Key::Esc | Key::Char('q') | Key::Char('Q') => return LauncherChoice::Quit,
-            Key::Enter => model.selected(),
-            Key::Char(_) | Key::Other => continue,
+        );
+        let rows: Vec<bosphorus_ui::tui::MenuRow> = model
+            .items
+            .iter()
+            .map(|item| bosphorus_ui::tui::MenuRow {
+                label: item_label(*item, lang),
+                hint: item_hint(*item, lang).to_string(),
+            })
+            .collect();
+        let ascii = std::env::var_os("BOSPHORUS_ASCII").is_some();
+        let title = format!("BOSPHORUS v{}", crate::VERSION);
+        let selection = match bosphorus_ui::tui::run_menu(&title, &subtitle, &rows, ascii) {
+            Ok(Some(idx)) => idx,
+            Ok(None) => return LauncherChoice::Quit,
+            Err(_) => return plain_menu(installed, elevated),
         };
-
+        let item = model.items[selection];
         if item == MenuItem::ToggleLang {
             toggle_lang();
             continue;
         }
         if item.is_inline() {
-            guard.suspend();
             run_inline(item);
-            guard.resume();
             continue;
         }
         return match item {
@@ -455,7 +462,6 @@ fn tui_menu(installed: bool) -> LauncherChoice {
             MenuItem::InstallService => LauncherChoice::InstallService,
             MenuItem::UninstallService => LauncherChoice::UninstallService,
             MenuItem::Quit => LauncherChoice::Quit,
-            // is_inline() covered the rest
             _ => LauncherChoice::Quit,
         };
     }
@@ -474,7 +480,12 @@ fn run_inline(item: MenuItem) {
             let _ = crate::engine_cmd::check_filters();
             pause();
         }
-        MenuItem::ProfileInfo => profile_info(),
+        MenuItem::ProfileInfo => {
+            if let Err(e) = crate::tui_cmd::run(&["tui".to_string()]) {
+                println!("\n  {e}");
+                pause();
+            }
+        }
         MenuItem::OpenDataFolder => {
             let dir = current_data_dir();
             let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
@@ -506,63 +517,64 @@ fn profiles_dir() -> std::path::PathBuf {
     current_data_dir().join("profiles")
 }
 
-const MAX_PROFILE_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
-
-fn read_profile_preview(path: &std::path::Path, max_bytes: u64) -> std::io::Result<String> {
-    let len = std::fs::metadata(path)?.len();
-    if len > max_bytes {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "profile preview too large",
-        ));
+pub(crate) fn is_elevated() -> bool {
+    // SAFETY: standard OpenProcessToken / GetTokenInformation dance; `token` is
+    // closed on every path, the out-params are correctly sized.
+    unsafe {
+        let mut token = HANDLE::default();
+        if !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).as_bool() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut _ as *mut c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .as_bool();
+        let _ = CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
     }
-    std::fs::read_to_string(path)
 }
 
-/// Newest `*.json` under `profiles/`, with a crude target / active count.
-fn profile_info() {
-    let dir = profiles_dir();
-    let newest = std::fs::read_dir(&dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"));
-    let newest = newest.max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-    match newest {
-        None => {
-            println!("\n  {}", i18n::t(Msg::TuiProfileNone));
-            pause();
-        }
-        Some(entry) => {
-            let path = entry.path();
-            println!("\n  {}", path.display());
-            if let Ok(txt) = read_profile_preview(&path, MAX_PROFILE_PREVIEW_BYTES) {
-                let targets = txt.matches("\"key\"").count();
-                let active = txt.matches("\"Active\"").count();
-                println!("  targets: {targets}   active: {active}");
-            }
-            println!("\n  {}", i18n::t(Msg::TuiProfileDeletePrompt));
-            let mut s = String::new();
-            let _ = std::io::stdin().read_line(&mut s);
-            if s.trim().eq_ignore_ascii_case("d") {
-                match std::fs::remove_file(&path) {
-                    Ok(()) => println!("\n  {}", i18n::t(Msg::TuiProfileDeleted)),
-                    Err(e) => println!("\n  {e}"),
-                }
-                pause();
-            }
-        }
-    }
+/// Launch a new elevated copy of this executable for the TUI. Returns true if
+/// the UAC prompt was accepted and the process started; false if declined.
+pub(crate) fn try_elevate_tui(args: &[String]) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let args_os: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let params = shell_parameters(&args_os);
+    let exe_w = wide_os(exe.as_os_str());
+    let params_w = wide(&params);
+    // SAFETY: both wide strings are NUL-terminated and outlive the call; a null
+    // owner HWND / working directory are documented as valid.
+    let h = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            w!("runas"),
+            PCWSTR(exe_w.as_ptr()),
+            PCWSTR(params_w.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    h.0 as isize > 32
 }
 
 fn print_about() {
     println!("\n  Bosphorus — self-learning DPI bypass");
     println!(
-        "  WinDivert 2.2   service name: {}",
+        "  version {}  ·  core {}  ·  WinDivert 2.2  ·  service: {}",
+        crate::VERSION,
+        crate::CORE_VERSION,
         crate::service::SERVICE_NAME
     );
-    println!("  data:     {}", current_data_dir().display());
+    println!("  TLS: all TCP ports  ·  QUIC: selective  ·  DNS: DoH poison guard");
+    println!("  IPv4 + IPv6  ·  data: {}", current_data_dir().display());
     println!("  profiles: {}", profiles_dir().display());
     println!("  logs:     {}", crate::service::logs_dir().display());
 }
@@ -587,45 +599,68 @@ fn item_label(item: MenuItem, lang: i18n::Lang) -> String {
     }
 }
 
-/// One full-screen frame. `i18n::t` is read fresh here, so a language toggle
-/// shows on the very next paint with no extra plumbing.
-fn frame(model: &MenuModel, lang: i18n::Lang, installed: bool) -> String {
-    let mut s = String::from("\x1b[2J\x1b[H");
-    s.push_str("\r\n  \x1b[1;36m+-----------------------------------+\x1b[0m\r\n");
-    s.push_str("  \x1b[1;36m|\x1b[0m   \x1b[1mBOSPHORUS\x1b[0m  \x1b[2mDPI bypass\x1b[0m              \x1b[1;36m|\x1b[0m\r\n");
-    s.push_str("  \x1b[1;36m+-----------------------------------+\x1b[0m\r\n\r\n");
-
-    let svc = if installed {
-        i18n::t(Msg::TuiSvcInstalled)
-    } else {
-        i18n::t(Msg::TuiSvcNotInstalled)
-    };
-    s.push_str(&format!("  \x1b[2m{svc}\x1b[0m\r\n\r\n"));
-
-    for (i, item) in model.items.iter().enumerate() {
-        let label = item_label(*item, lang);
-        if i == model.cursor {
-            s.push_str(&format!("  \x1b[7m  {label}  \x1b[0m\r\n"));
-        } else {
-            s.push_str(&format!("    {label}\r\n"));
-        }
+fn item_hint(item: MenuItem, lang: i18n::Lang) -> &'static str {
+    match lang {
+        i18n::Lang::Tr => match item {
+            MenuItem::RunOnce => "Keşif motorunu bu pencerede çalıştırır; Ctrl+C ile durur.",
+            MenuItem::SelfTest => "WinDivert sürücüsünü ve paket yolunu güvenli test eder.",
+            MenuItem::InstallService => {
+                "Arka planda LocalSystem servisi olarak kurar; Windows ile başlar."
+            }
+            MenuItem::UninstallService => "Bosphorus servisini durdurur ve sistemden kaldırır.",
+            MenuItem::ShowStatus => "Servis durumunu ve son öğrenilen profili gösterir.",
+            MenuItem::CheckFilters => "Filtre dizgelerini WinDivert derleyicisiyle doğrular.",
+            MenuItem::ProfileInfo => "Bu ağda öğrenilmiş profili görüntüler veya sıfırlar.",
+            MenuItem::OpenDataFolder => "Profil ve günlük klasörünü Explorer'da açar.",
+            MenuItem::About => "Sürüm, bileşenler ve veri yolları hakkında bilgi.",
+            MenuItem::ToggleLang => "Arayüz dilini değiştirir (EN / TR).",
+            MenuItem::Quit => "Menüden çıkar.",
+        },
+        i18n::Lang::En => match item {
+            MenuItem::RunOnce => "Run the discovery engine in this window; Ctrl+C stops it.",
+            MenuItem::SelfTest => "Safely test the WinDivert driver and packet path.",
+            MenuItem::InstallService => {
+                "Install as a background LocalSystem service that starts with Windows."
+            }
+            MenuItem::UninstallService => "Stop and remove the Bosphorus service.",
+            MenuItem::ShowStatus => "Show service state and the newest learned profile.",
+            MenuItem::CheckFilters => {
+                "Validate the WinDivert filter strings without Administrator."
+            }
+            MenuItem::ProfileInfo => {
+                "Open the ISP and profile viewer with per-site results and logs."
+            }
+            MenuItem::OpenDataFolder => "Open the profile and log folder in Explorer.",
+            MenuItem::About => "Version, components, and data paths.",
+            MenuItem::ToggleLang => "Switch the interface language (EN / TR).",
+            MenuItem::Quit => "Leave the launcher.",
+        },
     }
-    s.push_str(&format!(
-        "\r\n  \x1b[2m{}\x1b[0m\r\n",
-        i18n::t(Msg::TuiHelp)
-    ));
-    s
 }
 
 /// VT-unavailable fallback: a numbered prompt. Rarely reached (VT processing
 /// has shipped in the Windows console since 2015).
-fn plain_menu(installed: bool) -> LauncherChoice {
+fn plain_menu(installed: bool, elevated: bool) -> LauncherChoice {
     let model = MenuModel::new(installed);
-    println!("\nBosphorus\n");
+    println!("\n  BOSPHORUS v{}", crate::VERSION);
+    println!(
+        "  {}  ·  {}",
+        if installed {
+            i18n::t(Msg::TuiSvcInstalled)
+        } else {
+            i18n::t(Msg::TuiSvcNotInstalled)
+        },
+        if elevated {
+            "Administrator"
+        } else {
+            "Standard user"
+        }
+    );
+    println!();
     for (i, item) in model.items.iter().enumerate() {
-        println!("  {}) {}", i + 1, item_label(*item, i18n::get()));
+        println!("  {:>2}) {}", i + 1, item_label(*item, i18n::get()));
     }
-    print!("\n> ");
+    print!("\n  > ");
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     if std::io::stdin().read_line(&mut line).is_err() {
@@ -638,11 +673,11 @@ fn plain_menu(installed: bool) -> LauncherChoice {
     let item = model.items[idx];
     if item == MenuItem::ToggleLang {
         toggle_lang();
-        return plain_menu(installed);
+        return plain_menu(installed, elevated);
     }
     if item.is_inline() {
         run_inline(item);
-        return plain_menu(installed);
+        return plain_menu(installed, elevated);
     }
     match item {
         MenuItem::RunOnce => LauncherChoice::RunOnce,
@@ -650,158 +685,6 @@ fn plain_menu(installed: bool) -> LauncherChoice {
         MenuItem::InstallService => LauncherChoice::InstallService,
         MenuItem::UninstallService => LauncherChoice::UninstallService,
         _ => LauncherChoice::Quit,
-    }
-}
-
-// --- console raw-mode guard --------------------------------------------------
-
-/// Owns the console-mode / output-code-page overrides for the duration of the
-/// menu and restores them on `Drop` — including on an unwinding panic
-/// (`panic = "unwind"` is load-bearing in the workspace release profile).
-struct TermGuard {
-    out: HANDLE,
-    inp: HANDLE,
-    out_mode: CONSOLE_MODE,
-    in_mode: CONSOLE_MODE,
-    out_cp: u32,
-}
-
-impl TermGuard {
-    fn enter() -> anyhow::Result<Self> {
-        // SAFETY: standard GetStdHandle / Get-Set-ConsoleMode calls; every
-        // handle is a pseudo-handle we do not close, and the out-params are
-        // correctly sized.
-        unsafe {
-            let out = GetStdHandle(STD_OUTPUT_HANDLE)?;
-            let inp = GetStdHandle(STD_INPUT_HANDLE)?;
-            let mut out_mode = CONSOLE_MODE::default();
-            let mut in_mode = CONSOLE_MODE::default();
-            if !GetConsoleMode(out, &mut out_mode).as_bool()
-                || !GetConsoleMode(inp, &mut in_mode).as_bool()
-            {
-                anyhow::bail!("no console mode (not a real console?)");
-            }
-            let out_cp = GetConsoleOutputCP();
-
-            let vt = CONSOLE_MODE(
-                out_mode.0 | ENABLE_VIRTUAL_TERMINAL_PROCESSING.0 | ENABLE_PROCESSED_OUTPUT.0,
-            );
-            if !SetConsoleMode(out, vt).as_bool() {
-                anyhow::bail!("virtual-terminal output unsupported");
-            }
-            let raw_in = CONSOLE_MODE(
-                in_mode.0 & !(ENABLE_LINE_INPUT.0 | ENABLE_ECHO_INPUT.0 | ENABLE_PROCESSED_INPUT.0),
-            );
-            let _ = SetConsoleMode(inp, raw_in);
-            let _ = SetConsoleOutputCP(65001); // UTF-8: arrows + Turkish glyphs
-
-            print!("\x1b[?1049h\x1b[?25l"); // alt screen, hide cursor
-            let _ = std::io::stdout().flush();
-            Ok(Self {
-                out,
-                inp,
-                out_mode,
-                in_mode,
-                out_cp,
-            })
-        }
-    }
-
-    fn paint(&self, frame: &str) {
-        print!("{frame}");
-        let _ = std::io::stdout().flush();
-    }
-
-    /// Drop back to the normal screen with cooked input so an inline action's
-    /// output scrolls and `read_line` works.
-    fn suspend(&mut self) {
-        print!("\x1b[?25h\x1b[?1049l");
-        let _ = std::io::stdout().flush();
-        // SAFETY: restoring the modes captured in `enter`.
-        unsafe {
-            let _ = SetConsoleMode(self.out, self.out_mode);
-            let _ = SetConsoleMode(self.inp, self.in_mode);
-        }
-    }
-
-    /// Re-enter the alt screen / raw input after `suspend`.
-    fn resume(&mut self) {
-        // SAFETY: same VT/raw modes as `enter`.
-        unsafe {
-            let vt = CONSOLE_MODE(
-                self.out_mode.0 | ENABLE_VIRTUAL_TERMINAL_PROCESSING.0 | ENABLE_PROCESSED_OUTPUT.0,
-            );
-            let _ = SetConsoleMode(self.out, vt);
-            let raw_in = CONSOLE_MODE(
-                self.in_mode.0
-                    & !(ENABLE_LINE_INPUT.0 | ENABLE_ECHO_INPUT.0 | ENABLE_PROCESSED_INPUT.0),
-            );
-            let _ = SetConsoleMode(self.inp, raw_in);
-        }
-        print!("\x1b[?1049h\x1b[?25l");
-        let _ = std::io::stdout().flush();
-    }
-}
-
-impl Drop for TermGuard {
-    fn drop(&mut self) {
-        print!("\x1b[?25h\x1b[?1049l"); // show cursor, leave alt screen
-        let _ = std::io::stdout().flush();
-        // SAFETY: restoring the exact modes/CP we captured in `enter`.
-        unsafe {
-            let _ = SetConsoleMode(self.out, self.out_mode);
-            let _ = SetConsoleMode(self.inp, self.in_mode);
-            let _ = SetConsoleOutputCP(self.out_cp);
-        }
-    }
-}
-
-// --- key input ------------------------------------------------------------
-
-enum Key {
-    Up,
-    Down,
-    Enter,
-    Esc,
-    Char(char),
-    Other,
-}
-
-fn read_key() -> Key {
-    let mut buf = [INPUT_RECORD::default(); 1];
-    loop {
-        // SAFETY: `buf` is a valid 1-element slice; `n` is a valid out-param.
-        let inp = match unsafe { GetStdHandle(STD_INPUT_HANDLE) } {
-            Ok(h) => h,
-            Err(_) => return Key::Esc,
-        };
-        let mut n = 0u32;
-        if !unsafe { ReadConsoleInputW(inp, &mut buf, &mut n) }.as_bool() || n == 0 {
-            return Key::Esc; // read failure — treat as quit
-        }
-        let rec = buf[0];
-        if u32::from(rec.EventType) != KEY_EVENT {
-            continue;
-        }
-        // SAFETY: EventType == KEY_EVENT, so the KeyEvent arm of the union is live.
-        let ke = unsafe { rec.Event.KeyEvent };
-        if !ke.bKeyDown.as_bool() {
-            continue;
-        }
-        return match ke.wVirtualKeyCode {
-            0x26 => Key::Up,
-            0x28 => Key::Down,
-            0x0D => Key::Enter,
-            0x1B => Key::Esc,
-            _ => {
-                // SAFETY: UnicodeChar arm of the uChar union.
-                let ch = unsafe { ke.uChar.UnicodeChar };
-                match char::from_u32(u32::from(ch)) {
-                    Some(c) if !c.is_control() => Key::Char(c),
-                    _ => Key::Other,
-                }
-            }
-        };
     }
 }
 
@@ -821,29 +704,6 @@ pub(crate) fn is_double_click() -> bool {
     // SAFETY: `list` is a valid, writable buffer of `list.len()` u32s.
     let n = unsafe { GetConsoleProcessList(&mut list) };
     n <= 1
-}
-
-fn is_elevated() -> bool {
-    // SAFETY: standard OpenProcessToken / GetTokenInformation dance; `token` is
-    // closed on every path, the out-params are correctly sized.
-    unsafe {
-        let mut token = HANDLE::default();
-        if !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).as_bool() {
-            return false;
-        }
-        let mut elevation = TOKEN_ELEVATION::default();
-        let mut ret_len = 0u32;
-        let ok = GetTokenInformation(
-            token,
-            TokenElevation,
-            Some(&mut elevation as *mut _ as *mut c_void),
-            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-            &mut ret_len,
-        )
-        .as_bool();
-        let _ = CloseHandle(token);
-        ok && elevation.TokenIsElevated != 0
-    }
 }
 
 // --- MessageBox helpers ---------------------------------------------------
@@ -1005,30 +865,6 @@ mod tests {
             ["--selftest", "--lang", "en"]
         );
         assert_eq!(elevated_run_args(Lang::Tr)[2], "tr");
-    }
-
-    #[test]
-    fn profile_preview_rejects_oversized_file() {
-        let d = std::env::temp_dir().join(format!(
-            "bosphorus-launcher-profile-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&d).unwrap();
-        let p = d.join("big.json");
-        std::fs::write(&p, vec![b'a'; 32]).unwrap();
-
-        let err = read_profile_preview(&p, 16).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-
-        let ok = read_profile_preview(&p, 64).unwrap();
-        assert_eq!(ok.len(), 32);
-
-        let _ = std::fs::remove_file(&p);
-        let _ = std::fs::remove_dir(&d);
     }
 
     #[test]

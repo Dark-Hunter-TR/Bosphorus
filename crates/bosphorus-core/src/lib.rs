@@ -13,8 +13,10 @@ pub mod censored;
 pub mod config;
 pub mod conntrack;
 pub mod discovery;
+pub mod dns;
 pub mod engine;
 pub mod error;
+pub mod events;
 pub mod filter;
 pub mod packet;
 pub mod profile;
@@ -25,9 +27,13 @@ pub use censored::CensoredIps;
 pub use config::{ConntrackTuning, DiscoveryTuning, EvasionConfig, NetworkTuning, ProfilePaths};
 pub use conntrack::{FlowKey, FlowOutcome};
 pub use discovery::{Discovery, DiscoveryEvent, TargetSummary};
+pub use dns::{
+    DnsGuard, DnsQuestion, DnsRecordType, DnsStats, TrustedDnsAnswer, TrustedDnsResolver,
+};
 pub use engine::{Decision, Engine, NetKeyFn, NetworkIdentity, RunStats, StopFlag};
 pub use error::CoreError;
-pub use profile::{IspPool, NetPhase};
+pub use events::{EngineEventSink, EngineLogEvent};
+pub use profile::{IspPool, LearnedVia, NetPhase};
 pub use source_sink::{
     CaptureMeta, Captured, ChecksumOp, ChecksumWhich, PacketSink, PacketSource, RawAddr, SendBatch,
     SendItem,

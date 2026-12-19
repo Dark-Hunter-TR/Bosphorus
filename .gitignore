@@ -23,3 +23,4 @@ desktop.ini
 *.swp
 .idea/
 .vscode/
+.dist/

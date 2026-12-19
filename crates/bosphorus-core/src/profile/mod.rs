@@ -6,6 +6,7 @@ pub mod persist;
 mod score;
 
 pub use isp::IspPool;
+pub use persist::LearnedVia;
 pub use score::{ScoredStrategy, StrategyQuality};
 
 use std::collections::HashMap;
@@ -87,6 +88,17 @@ pub enum SeedTier {
     /// label) settled on. A cross-network prior, not same-network proof —
     /// weaker than everything above it, so it only reorders the grid sweep.
     IspPool,
+}
+
+impl SeedTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SeedTier::DomainSibling => "domain_sibling",
+            SeedTier::HouseStrategy => "house_strategy",
+            SeedTier::SessionEvidence => "session_evidence",
+            SeedTier::IspPool => "isp_pool",
+        }
+    }
 }
 
 impl SeedTier {
@@ -220,6 +232,13 @@ pub struct TargetState {
     /// clears it; a failure demotes sooner (`probation_demote_after_failure`).
     /// Never persisted — a restart already re-validates every target.
     pub probation: bool,
+    /// How the active strategy was learned. `None` for legacy profiles and
+    /// passthrough targets.
+    pub learned_via: Option<LearnedVia>,
+    /// Unix seconds of the last successful verdict. `0` = not recorded.
+    pub last_verified_unix: u64,
+    /// Unix seconds of the last failed verdict. `0` = not recorded.
+    pub last_failure_unix: u64,
 }
 
 impl TargetState {
@@ -243,6 +262,9 @@ impl TargetState {
             ruled_out_at: HashMap::new(),
             exhausted_attempts: 0,
             probation: false,
+            learned_via: None,
+            last_verified_unix: 0,
+            last_failure_unix: 0,
         }
     }
 

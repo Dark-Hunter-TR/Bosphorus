@@ -19,7 +19,9 @@
 //!     <anchor> = <u16> | sni | sni-mid | tls
 //!     <desync> = wrongseq (default) | wrongsum | ttl:<u8> | none
 
+mod dashboard;
 mod divert_backend;
+mod doh;
 mod engine_cmd;
 mod eventlog;
 mod i18n;
@@ -30,9 +32,11 @@ mod netkey;
 mod netwatch;
 mod observe;
 mod passthru;
+mod runtime_ui;
 mod selftest;
 mod selftest_m7;
 mod service;
+mod tui_cmd;
 
 use engine_cmd::StrategyArg;
 
@@ -54,7 +58,8 @@ pub(crate) fn usage() {
     eprintln!("    bosphorus --selftest-m7          overlap/disorder feasibility (V-A/V-B/V-C)");
     eprintln!("    bosphorus --passthru [--secs N]");
     eprintln!("    bosphorus --check-filters");
-    eprintln!("    bosphorus --engine [--secs N] [--strategy S] [--enable-overlap] [--quic P] [--profile-dir DIR] [--isp NAME]");
+    eprintln!("    bosphorus --engine [--secs N] [--strategy S] [--enable-overlap] [--quic P] [--dns auto|off] [--isp-lookup auto|off] [--profile-dir DIR] [--isp NAME]");
+    eprintln!("    bosphorus tui [--ascii] [--plain] [--profile-dir DIR]");
     eprintln!("    bosphorus --discovery-demo       no-elevation proof of the discovery loop");
     eprintln!("    bosphorus --mem-bench [N]        no-elevation RAM footprint probe (N synthetic targets)");
     eprintln!("    bosphorus --observe [--secs N]   analysis: log ALL TCP+UDP (no mutation)");
@@ -80,6 +85,12 @@ pub(crate) fn usage() {
         "                           sites fall back to TCP where a strategy exists; all refuses"
     );
     eprintln!("                           every QUIC connection; off leaves HTTP/3 alone");
+    eprintln!("  --dns auto|off           DNS poisoning guard (default: auto). Compares UDP/53");
+    eprintln!("                           A/AAAA answers with trusted DoH sources and rewrites");
+    eprintln!("                           poisoned/sinkhole responses; off leaves DNS alone");
+    eprintln!("  --isp-lookup auto|off    ISP display-label lookup over encrypted DNS");
+    eprintln!("                           (default: auto; off shows the network fallback label;");
+    eprintln!("                           settings.json isp_lookup also controls this)");
     eprintln!("  --profile-dir DIR        read/write discovery profiles here instead of");
     eprintln!("                           %LOCALAPPDATA%\\Bosphorus\\profiles (e.g. the service's");
     eprintln!("                           %ProgramData%\\Bosphorus\\profiles store)");
@@ -113,6 +124,27 @@ fn parse_quic(args: &[String]) -> anyhow::Result<bosphorus_core::config::QuicPol
         Some(v) => v.parse().map_err(|e| anyhow::anyhow!("{e}")),
         None => Ok(bosphorus_core::config::QuicPolicy::default()),
     }
+}
+
+fn parse_isp_lookup(args: &[String]) -> anyhow::Result<Option<bool>> {
+    let Some(v) = value_after(args, "--isp-lookup") else {
+        return Ok(None);
+    };
+    bosphorus_ui::paths::parse_isp_lookup_arg(v)
+        .map(Some)
+        .ok_or_else(|| anyhow::anyhow!("unknown --isp-lookup value {v:?} (expected auto or off)"))
+}
+
+fn parse_dns(args: &[String]) -> anyhow::Result<Option<bosphorus_core::config::DnsPolicy>> {
+    let Some(v) = value_after(args, "--dns") else {
+        return Ok(None);
+    };
+    let policy = match v.trim().to_ascii_lowercase().as_str() {
+        "auto" | "on" => bosphorus_core::config::DnsPolicy::Auto,
+        "off" | "none" => bosphorus_core::config::DnsPolicy::Off,
+        other => anyhow::bail!("unknown --dns value {other:?} (expected auto or off)"),
+    };
+    Ok(Some(policy))
 }
 
 /// Resolve the UI language: `--lang` > `BOSPHORUS_LANG` > Windows UI language
@@ -202,9 +234,12 @@ fn main() -> anyhow::Result<()> {
     let profile_dir = value_after(&args, "--profile-dir").map(std::path::PathBuf::from);
     let isp = value_after(&args, "--isp").map(str::to_owned);
     let quic = parse_quic(&args)?;
+    let dns = parse_dns(&args)?;
+    let isp_lookup = parse_isp_lookup(&args)?;
 
     match args.first().map(String::as_str) {
         Some("service") => service::dispatch(&args),
+        Some("tui") => finish(tui_cmd::run(&args)),
         Some("--selftest") => finish(selftest::run_all()),
         Some("--selftest-m7") => selftest_m7::run(),
         Some("--passthru") => passthru::run(secs),
@@ -225,6 +260,8 @@ fn main() -> anyhow::Result<()> {
                 profile_dir: profile_dir.clone(),
                 isp: isp.clone(),
                 quic,
+                dns,
+                isp_lookup,
             };
             match value_after(&args, "--strategy") {
                 None => finish(engine_cmd::run_engine(opts(None))),
@@ -279,5 +316,19 @@ mod tests {
         let err = parse_secs(&args(&["--engine", "--secs"])).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("--secs"), "{msg}");
+    }
+
+    #[test]
+    fn isp_lookup_flag_parses_off_and_auto() {
+        assert_eq!(
+            super::parse_isp_lookup(&args(&["--engine", "--isp-lookup", "off"])).unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            super::parse_isp_lookup(&args(&["--engine", "--isp-lookup", "auto"])).unwrap(),
+            Some(true)
+        );
+        assert!(super::parse_isp_lookup(&args(&["--engine", "--isp-lookup", "maybe"])).is_err());
+        assert_eq!(super::parse_isp_lookup(&args(&["--engine"])).unwrap(), None);
     }
 }

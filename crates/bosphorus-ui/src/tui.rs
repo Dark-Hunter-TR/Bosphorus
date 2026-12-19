@@ -1,0 +1,2222 @@
+//! Dark-first terminal UI for profiles / ISPs, rendered with ratatui.
+//!
+//! All engine/network access happens in a background worker. The render loop
+//! only reads an in-memory snapshot and never waits on IPC, files or lookup.
+
+use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use anyhow::Context;
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEventKind,
+};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols::border as border_symbols;
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::{Frame, Terminal};
+
+use crate::ipc::{self, IpcError};
+use crate::paths::stores_with_override;
+use crate::profiles::scan_stores;
+use crate::util::{format_unix_utc, now_unix};
+use crate::view::{
+    build_view, store_access_lines, ConnectionState, ConnectionView, IspView, LiveSource, SiteView,
+    ViewData,
+};
+
+const REFRESH_INTERVAL: Duration = Duration::from_millis(450);
+const SCAN_INTERVAL: Duration = Duration::from_secs(2);
+const IPC_TIMEOUT: Duration = Duration::from_millis(1200);
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+const RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
+
+pub type ElevationFn = Arc<dyn Fn() -> bool + Send + Sync>;
+
+#[derive(Clone)]
+pub struct TuiOptions {
+    pub ascii: bool,
+    pub plain: bool,
+    pub profile_dir_override: Option<PathBuf>,
+    pub service_installed: bool,
+    pub elevated: bool,
+    pub request_elevation: Option<ElevationFn>,
+}
+
+impl Default for TuiOptions {
+    fn default() -> Self {
+        Self {
+            ascii: std::env::var_os("BOSPHORUS_ASCII").is_some(),
+            plain: std::env::var_os("BOSPHORUS_PLAIN").is_some(),
+            profile_dir_override: None,
+            service_installed: false,
+            elevated: false,
+            request_elevation: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Desired {
+    /// `None` = all logs; `Some(host)` = logs for the selected site.
+    log_site: Option<String>,
+}
+
+struct SharedState {
+    view: ViewData,
+    connection: ConnectionView,
+    logs: Vec<String>,
+    generation: u64,
+}
+
+struct Shared {
+    state: Mutex<SharedState>,
+    desired: Mutex<Desired>,
+    force_scan: AtomicBool,
+    stop: AtomicBool,
+}
+
+impl Shared {
+    fn new(service_installed: bool, elevated: bool) -> Self {
+        let connection = ConnectionView {
+            state: ConnectionState::Connecting,
+            service_installed,
+            elevated,
+            notice: None,
+        };
+        Self {
+            state: Mutex::new(SharedState {
+                view: ViewData::default(),
+                connection,
+                logs: Vec::new(),
+                generation: 0,
+            }),
+            desired: Mutex::new(Desired::default()),
+            force_scan: AtomicBool::new(true),
+            stop: AtomicBool::new(false),
+        }
+    }
+}
+
+struct Worker {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    fn spawn(shared: Arc<Shared>, opts_stores: Vec<crate::paths::StoreSpec>) -> Self {
+        let thread_shared = Arc::clone(&shared);
+        let thread = thread::Builder::new()
+            .name("bosphorus-tui-data".into())
+            .spawn(move || worker_loop(thread_shared, opts_stores))
+            .ok();
+        Self { shared, thread }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct LiveConn {
+    source: LiveSource,
+    endpoint: ipc::Endpoint,
+}
+
+fn try_connect(service_installed: bool) -> Result<LiveConn, ConnectionView> {
+    let base = ConnectionView {
+        state: ConnectionState::Connecting,
+        service_installed,
+        elevated: false,
+        notice: None,
+    };
+    if service_installed {
+        let service_ep = ipc::service_endpoint();
+        match ipc::call_hello(&service_ep, CONNECT_TIMEOUT) {
+            Ok(_) => {
+                return Ok(LiveConn {
+                    source: LiveSource::Service,
+                    endpoint: service_ep,
+                })
+            }
+            Err(IpcError::AccessDenied(msg)) => {
+                let mut c = base;
+                c.state = ConnectionState::ElevationNeeded(format!(
+                    "Service IPC requires elevation ({msg}). Showing accessible profile stores; press E to request elevation."
+                ));
+                c.notice = Some(
+                    "Service live data is unavailable until connected with Administrator/root rights."
+                        .to_string(),
+                );
+                return Err(c);
+            }
+            Err(other) => {
+                let _ = other;
+            }
+        }
+    }
+    let user_ep = ipc::user_endpoint();
+    match ipc::call_hello(&user_ep, CONNECT_TIMEOUT) {
+        Ok(_) => Ok(LiveConn {
+            source: LiveSource::Engine,
+            endpoint: user_ep,
+        }),
+        Err(IpcError::AccessDenied(msg)) => {
+            let mut c = base;
+            c.state = ConnectionState::ElevationNeeded(format!(
+                "Live engine IPC requires permission ({msg}). Showing accessible profile stores."
+            ));
+            Err(c)
+        }
+        Err(other) => {
+            let mut c = base;
+            let msg = if service_installed {
+                format!(
+                    "Service IPC is not reachable and no interactive engine is running ({}). Showing saved profiles from accessible stores.",
+                    other
+                )
+            } else {
+                format!(
+                    "No live engine IPC found ({}). Showing saved profiles from accessible stores.",
+                    other
+                )
+            };
+            c.state = ConnectionState::FilesOnly(msg.clone());
+            c.notice = Some(msg);
+            Err(c)
+        }
+    }
+}
+
+fn worker_loop(shared: Arc<Shared>, stores: Vec<crate::paths::StoreSpec>) {
+    let mut live: Option<LiveConn> = None;
+    let mut next_connect = Instant::now();
+    let mut last_scan = Instant::now() - SCAN_INTERVAL;
+    let mut scans = Vec::new();
+    let mut snapshot: Option<crate::snapshot::RuntimeSnapshot> = None;
+    let mut connection = {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.connection.clone()
+    };
+    let service_installed = connection.service_installed;
+    let elevated = connection.elevated;
+    let mut last_log_site: Option<Option<String>> = None;
+    let mut logs: Vec<String> = Vec::new();
+
+    while !shared.stop.load(Ordering::SeqCst) {
+        let now = Instant::now();
+        let force_scan = shared.force_scan.swap(false, Ordering::SeqCst);
+        if force_scan || now.duration_since(last_scan) >= SCAN_INTERVAL {
+            scans = scan_stores(&stores);
+            last_scan = Instant::now();
+        }
+
+        if live.is_none() && Instant::now() >= next_connect {
+            match try_connect(service_installed) {
+                Ok(conn) => {
+                    live = Some(conn);
+                    connection.service_installed = service_installed;
+                    connection.elevated = elevated;
+                }
+                Err(mut view) => {
+                    view.service_installed = service_installed;
+                    view.elevated = elevated;
+                    if matches!(view.state, ConnectionState::ElevationNeeded(_)) {
+                        // Re-check less often, but still allow a later
+                        // elevation/retry without spinning.
+                        next_connect = Instant::now() + RECONNECT_INTERVAL;
+                    } else {
+                        next_connect = Instant::now() + RECONNECT_INTERVAL;
+                    }
+                    connection = view;
+                    snapshot = None;
+                    logs.clear();
+                    last_log_site = None;
+                }
+            }
+        }
+
+        if let Some(conn) = &live {
+            match ipc::call_snapshot(&conn.endpoint, IPC_TIMEOUT) {
+                Ok(snap) => {
+                    snapshot = Some(snap);
+                    connection.service_installed = service_installed;
+                    connection.elevated = elevated;
+                    connection.notice = None;
+                    connection.state = ConnectionState::Live(conn.source);
+                }
+                Err(err) => {
+                    live = None;
+                    snapshot = None;
+                    logs.clear();
+                    last_log_site = None;
+                    next_connect = Instant::now() + RECONNECT_INTERVAL;
+                    let mut view = ConnectionView {
+                        state: ConnectionState::FilesOnly(format!(
+                            "Live IPC connection lost ({}). Showing saved profiles.",
+                            err
+                        )),
+                        service_installed,
+                        elevated,
+                        notice: Some(format!(
+                            "Live IPC connection lost ({}). Retrying in the background.",
+                            err
+                        )),
+                    };
+                    if matches!(err, IpcError::AccessDenied(_)) {
+                        view.state = ConnectionState::ElevationNeeded(format!(
+                            "Live IPC access denied ({}). Showing accessible profile stores; press E to request elevation.",
+                            err
+                        ));
+                    }
+                    connection = view;
+                }
+            }
+        }
+
+        if let Some(conn) = &live {
+            let log_site = shared
+                .desired
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .log_site
+                .clone();
+            let need_logs = last_log_site.as_ref() != Some(&log_site);
+            if need_logs || log_site.is_none() || last_log_site.as_ref() == Some(&log_site) {
+                match ipc::call_logs(&conn.endpoint, log_site.clone(), 220, IPC_TIMEOUT) {
+                    Ok(lines) => {
+                        logs = lines.into_iter().map(|l| l.text).collect();
+                        last_log_site = Some(log_site);
+                    }
+                    Err(_) => {
+                        // Keep the last successful log view; snapshot failure
+                        // handling above will drop the connection on its own.
+                    }
+                }
+            }
+        }
+
+        let view = build_view(&scans, snapshot.as_ref());
+        {
+            let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.view = view;
+            st.view.live_source = live.as_ref().map(|c| c.source);
+            st.connection = connection.clone();
+            st.logs = logs.clone();
+            st.generation = st.generation.wrapping_add(1);
+        }
+
+        // Sleep in small slices so shutdown is immediate.
+        let mut slept = 0u64;
+        while slept < REFRESH_INTERVAL.as_millis() as u64 {
+            if shared.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let slice = 50u64.min(REFRESH_INTERVAL.as_millis() as u64 - slept);
+            thread::sleep(Duration::from_millis(slice));
+            slept += slice;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    Isps,
+    Sites,
+    Logs,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HitKind {
+    Isp(usize),
+    Site(usize),
+    Logs,
+    SitesArea,
+    SidebarArea,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Hit {
+    rect: Rect,
+    kind: HitKind,
+}
+
+#[derive(Clone, Copy)]
+struct Theme {
+    bg: Color,
+    panel: Color,
+    panel_alt: Color,
+    border: Color,
+    accent: Color,
+    green: Color,
+    amber: Color,
+    red: Color,
+    text: Color,
+    muted: Color,
+}
+
+const DARK: Theme = Theme {
+    bg: Color::Rgb(9, 12, 18),
+    panel: Color::Rgb(17, 22, 32),
+    panel_alt: Color::Rgb(24, 31, 45),
+    border: Color::Rgb(51, 65, 85),
+    accent: Color::Rgb(56, 189, 248),
+    green: Color::Rgb(52, 211, 153),
+    amber: Color::Rgb(251, 191, 36),
+    red: Color::Rgb(248, 113, 113),
+    text: Color::Rgb(226, 232, 240),
+    muted: Color::Rgb(148, 163, 184),
+};
+
+pub struct App {
+    shared: Arc<Shared>,
+    opts: TuiOptions,
+    focus: Focus,
+    selected_isp: usize,
+    selected_site: usize,
+    site_scroll: usize,
+    log_scroll: usize,
+    logs_all: bool,
+    help: bool,
+    ascii: bool,
+    exit: bool,
+    flash: Option<String>,
+    hits: Vec<Hit>,
+    last_site_rows: usize,
+    last_logs_rows: usize,
+    last_gen: u64,
+    last_logs_rect: Rect,
+    last_sites_rect: Rect,
+    last_sidebar_rect: Rect,
+    dirty: bool,
+}
+
+impl App {
+    fn new(shared: Arc<Shared>, opts: TuiOptions) -> Self {
+        let ascii = opts.ascii;
+        Self {
+            shared,
+            opts,
+            focus: Focus::Isps,
+            selected_isp: 0,
+            selected_site: 0,
+            site_scroll: 0,
+            log_scroll: 0,
+            logs_all: false,
+            help: false,
+            ascii,
+            exit: false,
+            flash: None,
+            hits: Vec::new(),
+            last_site_rows: 1,
+            last_logs_rows: 1,
+            last_gen: 0,
+            last_logs_rect: Rect::default(),
+            last_sites_rect: Rect::default(),
+            last_sidebar_rect: Rect::default(),
+            dirty: true,
+        }
+    }
+
+    fn border_set(&self) -> border_symbols::Set {
+        if self.ascii {
+            border_symbols::Set {
+                top_left: "+",
+                top_right: "+",
+                bottom_left: "+",
+                bottom_right: "+",
+                vertical_left: "|",
+                vertical_right: "|",
+                horizontal_top: "-",
+                horizontal_bottom: "-",
+            }
+        } else {
+            border_symbols::ROUNDED
+        }
+    }
+
+    fn sync_desired(&self) {
+        let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let isp = st.view.isps.get(self.selected_isp);
+        let flattened = isp.map(flatten_sites).unwrap_or_default();
+        let host = flattened
+            .get(self.selected_site)
+            .map(|(_, site)| site.host.clone());
+        let log_site = if self.logs_all { None } else { host };
+        drop(st);
+        let mut desired = self
+            .shared
+            .desired
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        desired.log_site = log_site;
+    }
+
+    fn attempt_elevate(&mut self) {
+        let Some(callback) = &self.opts.request_elevation else {
+            self.flash = Some(
+                "Restart this command with Administrator/root rights to connect to service IPC."
+                    .to_string(),
+            );
+            return;
+        };
+        if callback() {
+            self.exit = true;
+        } else {
+            self.flash = Some(
+                "Elevation declined; continuing with the user-level profile store.".to_string(),
+            );
+        }
+    }
+
+    fn validate_selection(&mut self, view: &ViewData) {
+        if self.selected_isp >= view.isps.len() {
+            self.selected_isp = 0;
+        }
+        if let Some(isp) = view.isps.get(self.selected_isp) {
+            let sites = flatten_sites(isp);
+            if self.selected_site >= sites.len() {
+                self.selected_site = sites.len().saturating_sub(1);
+            }
+        } else {
+            self.selected_site = 0;
+        }
+    }
+
+    fn site_count(&self) -> usize {
+        let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.view
+            .isps
+            .get(self.selected_isp)
+            .map(|isp| flatten_sites(isp).len())
+            .unwrap_or(0)
+    }
+
+    fn isp_count(&self) -> usize {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .view
+            .isps
+            .len()
+    }
+
+    fn move_isp(&mut self, delta: isize) {
+        let n = self.isp_count();
+        if n == 0 {
+            return;
+        }
+        let cur = self.selected_isp as isize;
+        self.selected_isp = (cur + delta).rem_euclid(n as isize) as usize;
+        self.selected_site = 0;
+        self.site_scroll = 0;
+        self.log_scroll = 0;
+        self.sync_desired();
+    }
+
+    fn move_site(&mut self, delta: isize) {
+        let n = self.site_count();
+        if n == 0 {
+            return;
+        }
+        let cur = self.selected_site as isize;
+        self.selected_site = (cur + delta).clamp(0, (n - 1) as isize) as usize;
+        self.log_scroll = 0;
+        self.sync_desired();
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) {
+        if key.kind == KeyEventKind::Release {
+            return;
+        }
+        self.dirty = true;
+        self.flash = None;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
+            self.exit = true;
+            return;
+        }
+        if self.help {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => self.help = false,
+                KeyCode::Char('Q') => self.exit = true,
+                _ => {}
+            }
+            return;
+        }
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Char('Q') => self.exit = true,
+            KeyCode::Char('c') if ctrl => self.exit = true,
+            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('a') | KeyCode::Char('A') => {
+                self.logs_all = !self.logs_all;
+                self.log_scroll = 0;
+                self.sync_desired();
+            }
+            KeyCode::Char('E') | KeyCode::Char('e') => self.attempt_elevate(),
+            KeyCode::Char('r') | KeyCode::Char('R') => {
+                self.shared.force_scan.store(true, Ordering::SeqCst);
+                self.flash = Some("Refreshing profile stores...".to_string());
+            }
+            KeyCode::Char('i') | KeyCode::Char('I') => self.focus = Focus::Isps,
+            KeyCode::Char('s') | KeyCode::Char('S') | KeyCode::Char('t') | KeyCode::Char('T') => {
+                self.focus = Focus::Sites
+            }
+            KeyCode::Char('l') | KeyCode::Char('L') => self.focus = Focus::Logs,
+            KeyCode::Tab => {
+                self.focus = match self.focus {
+                    Focus::Isps => Focus::Sites,
+                    Focus::Sites => Focus::Logs,
+                    Focus::Logs => Focus::Isps,
+                }
+            }
+            KeyCode::BackTab => {
+                self.focus = match self.focus {
+                    Focus::Isps => Focus::Logs,
+                    Focus::Sites => Focus::Isps,
+                    Focus::Logs => Focus::Sites,
+                }
+            }
+            KeyCode::Esc => {
+                if self.focus == Focus::Isps {
+                    self.exit = false;
+                } else {
+                    self.focus = Focus::Isps;
+                }
+            }
+            KeyCode::Enter => {
+                self.focus = match self.focus {
+                    Focus::Isps => Focus::Sites,
+                    Focus::Sites => Focus::Logs,
+                    Focus::Logs => Focus::Logs,
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => match self.focus {
+                Focus::Isps => self.move_isp(-1),
+                Focus::Sites => self.move_site(-1),
+                Focus::Logs => self.log_scroll = self.log_scroll.saturating_add(1),
+            },
+            KeyCode::Down | KeyCode::Char('j') => match self.focus {
+                Focus::Isps => self.move_isp(1),
+                Focus::Sites => self.move_site(1),
+                Focus::Logs => self.log_scroll = self.log_scroll.saturating_sub(1),
+            },
+            KeyCode::PageUp => match self.focus {
+                Focus::Logs => {
+                    self.log_scroll = self.log_scroll.saturating_add(self.last_logs_rows.max(1))
+                }
+                Focus::Sites => {
+                    let step = self.last_site_rows.max(1) as isize;
+                    self.move_site(-step);
+                }
+                Focus::Isps => self.move_isp(-5),
+            },
+            KeyCode::PageDown => match self.focus {
+                Focus::Logs => {
+                    self.log_scroll = self.log_scroll.saturating_sub(self.last_logs_rows.max(1))
+                }
+                Focus::Sites => {
+                    let step = self.last_site_rows.max(1) as isize;
+                    self.move_site(step);
+                }
+                Focus::Isps => self.move_isp(5),
+            },
+            KeyCode::Home => match self.focus {
+                Focus::Logs => self.log_scroll = usize::MAX / 4,
+                Focus::Sites => {
+                    self.selected_site = 0;
+                    self.sync_desired();
+                }
+                Focus::Isps => {
+                    self.selected_isp = 0;
+                    self.selected_site = 0;
+                    self.sync_desired();
+                }
+            },
+            KeyCode::End => match self.focus {
+                Focus::Logs => self.log_scroll = 0,
+                Focus::Sites => {
+                    let n = self.site_count();
+                    self.selected_site = n.saturating_sub(1);
+                    self.sync_desired();
+                }
+                Focus::Isps => {
+                    let n = self.isp_count();
+                    self.selected_isp = n.saturating_sub(1);
+                    self.selected_site = 0;
+                    self.sync_desired();
+                }
+            },
+            KeyCode::Char('g') => {
+                if self.focus == Focus::Logs {
+                    self.log_scroll = usize::MAX / 4;
+                }
+            }
+            KeyCode::Char('G') if self.focus == Focus::Logs => self.log_scroll = 0,
+            _ => {}
+        }
+    }
+
+    fn handle_mouse(&mut self, kind: MouseEventKind, col: u16, row: u16) {
+        self.dirty = true;
+        let point = (col, row);
+        let inside = |r: Rect| -> bool {
+            point.0 >= r.x && point.0 < r.x + r.width && point.1 >= r.y && point.1 < r.y + r.height
+        };
+        match kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let hit = self.hits.iter().find(|h| inside(h.rect)).map(|h| h.kind);
+                match hit {
+                    Some(HitKind::Isp(idx)) => {
+                        if idx != self.selected_isp {
+                            self.selected_isp = idx;
+                            self.selected_site = 0;
+                            self.site_scroll = 0;
+                            self.log_scroll = 0;
+                        }
+                        self.focus = Focus::Sites;
+                        self.sync_desired();
+                    }
+                    Some(HitKind::Site(idx)) => {
+                        self.selected_site = idx;
+                        self.focus = Focus::Sites;
+                        self.log_scroll = 0;
+                        self.sync_desired();
+                    }
+                    Some(HitKind::Logs) => self.focus = Focus::Logs,
+                    Some(HitKind::SitesArea) => self.focus = Focus::Sites,
+                    Some(HitKind::SidebarArea) => self.focus = Focus::Isps,
+                    None => {}
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                if inside(self.last_logs_rect) {
+                    self.focus = Focus::Logs;
+                    self.log_scroll = self.log_scroll.saturating_sub(3);
+                } else if inside(self.last_sites_rect) {
+                    self.focus = Focus::Sites;
+                    self.move_site(3);
+                } else if inside(self.last_sidebar_rect) {
+                    self.focus = Focus::Isps;
+                    self.move_isp(1);
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                if inside(self.last_logs_rect) {
+                    self.focus = Focus::Logs;
+                    self.log_scroll = self.log_scroll.saturating_add(3);
+                } else if inside(self.last_sites_rect) {
+                    self.focus = Focus::Sites;
+                    self.move_site(-3);
+                } else if inside(self.last_sidebar_rect) {
+                    self.focus = Focus::Isps;
+                    self.move_isp(-1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw(&mut self, frame: &mut Frame, view: &ViewData, conn: &ConnectionView, logs: &[String]) {
+        let area = frame.area();
+        self.hits.clear();
+        self.last_sites_rect = Rect::default();
+        self.last_logs_rect = Rect::default();
+        self.last_sidebar_rect = Rect::default();
+        frame.render_widget(Block::default().style(Style::default().bg(DARK.bg)), area);
+
+        if area.width < 64 || area.height < 18 {
+            let msg = Text::from(vec![
+                Line::from(Span::styled(
+                    "BOSPHORUS",
+                    Style::default()
+                        .fg(DARK.accent)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from("Terminal too small."),
+                Line::from(format!(
+                    "Current {}x{}; minimum 64x18. Resize or press q to quit.",
+                    area.width, area.height
+                )),
+            ]);
+            frame.render_widget(
+                Paragraph::new(msg)
+                    .style(Style::default().fg(DARK.text).bg(DARK.bg))
+                    .wrap(Wrap { trim: true }),
+                area,
+            );
+            return;
+        }
+
+        let outer = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(2),
+                Constraint::Min(8),
+                Constraint::Length(1),
+            ])
+            .split(area);
+
+        self.draw_header(frame, outer[0], conn, view, logs);
+        let body = outer[1];
+        let sidebar_w = (body.width * 29 / 100).clamp(25, 38);
+        let columns = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(sidebar_w), Constraint::Min(30)])
+            .split(body);
+        self.last_sidebar_rect = columns[0];
+        self.hits.push(Hit {
+            rect: columns[0],
+            kind: HitKind::SidebarArea,
+        });
+        self.draw_sidebar(frame, columns[0], view);
+        self.draw_detail(frame, columns[1], view, conn, logs);
+        self.draw_footer(frame, outer[2]);
+
+        if self.help {
+            self.draw_help(frame, area);
+        }
+    }
+
+    fn draw_header(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        conn: &ConnectionView,
+        view: &ViewData,
+        logs: &[String],
+    ) {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
+            .split(area);
+        let app_version = view
+            .snapshot
+            .as_ref()
+            .map(|s| s.hello.app_version.clone())
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+        let core_version = view
+            .snapshot
+            .as_ref()
+            .map(|s| s.hello.core_version.clone())
+            .unwrap_or_else(|| bosphorus_core::VERSION.to_string());
+        let left = Line::from(vec![
+            Span::styled(
+                " BOSPHORUS ",
+                Style::default()
+                    .fg(DARK.bg)
+                    .bg(DARK.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                format!("v{app_version}  core {core_version}"),
+                Style::default().fg(DARK.muted),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(left).style(Style::default().bg(DARK.bg)),
+            Rect {
+                x: cols[0].x,
+                y: cols[0].y,
+                width: cols[0].width,
+                height: 1,
+            },
+        );
+
+        let (badge, badge_style) = match &conn.state {
+            ConnectionState::Connecting => {
+                (" CONNECTING ", Style::default().fg(DARK.bg).bg(DARK.muted))
+            }
+            ConnectionState::Live(src) => (
+                match src {
+                    LiveSource::Service => " LIVE SERVICE ",
+                    LiveSource::Engine => " LIVE ENGINE ",
+                },
+                Style::default().fg(DARK.bg).bg(DARK.green),
+            ),
+            ConnectionState::ElevationNeeded(_) => (
+                " ELEVATION NEEDED ",
+                Style::default().fg(DARK.bg).bg(DARK.amber),
+            ),
+            ConnectionState::FilesOnly(_) => (
+                " SAVED PROFILES ",
+                Style::default().fg(DARK.bg).bg(DARK.amber),
+            ),
+        };
+        let right = Line::from(vec![
+            Span::styled(badge, badge_style.add_modifier(Modifier::BOLD)),
+            Span::raw(" "),
+            if self.ascii {
+                Span::styled("[ASCII]", Style::default().fg(DARK.muted))
+            } else {
+                Span::styled("UTF-8", Style::default().fg(DARK.muted))
+            },
+        ])
+        .alignment(Alignment::Right);
+        frame.render_widget(
+            Paragraph::new(right).style(Style::default().bg(DARK.bg)),
+            Rect {
+                x: cols[1].x,
+                y: cols[1].y,
+                width: cols[1].width,
+                height: 1,
+            },
+        );
+
+        let line2 = if let Some(snap) = &view.snapshot {
+            let active = snap
+                .targets
+                .iter()
+                .filter(|t| t.phase == bosphorus_core::NetPhase::Active && !t.active_is_passthrough)
+                .count();
+            let working = snap
+                .targets
+                .iter()
+                .filter(|t| {
+                    matches!(
+                        t.phase,
+                        bosphorus_core::NetPhase::Probe | bosphorus_core::NetPhase::Discover
+                    )
+                })
+                .count();
+            let dns = format!(
+                "DNS {}q/{}fix",
+                snap.stats.dns_queries, snap.stats.dns_rewritten
+            );
+            let notice = self
+                .flash
+                .as_deref()
+                .or(conn.notice.as_deref())
+                .unwrap_or("");
+            if notice.is_empty() {
+                format!(
+                    " packets {}  flows {}/{}  targets {} active, {} working  {}  mode {}  QUIC {}",
+                    snap.stats.packets,
+                    snap.stats.flows,
+                    snap.stats.flow_cap,
+                    active,
+                    working,
+                    dns,
+                    if snap.config.forced { "forced" } else { "auto" },
+                    snap.config.quic
+                )
+            } else {
+                format!(" {notice}")
+            }
+        } else {
+            let notice = self
+                .flash
+                .clone()
+                .or_else(|| match &conn.state {
+                    ConnectionState::ElevationNeeded(msg) => Some(msg.clone()),
+                    ConnectionState::FilesOnly(msg) => Some(msg.clone()),
+                    ConnectionState::Connecting => Some("Connecting to engine IPC...".to_string()),
+                    ConnectionState::Live(_) => None,
+                })
+                .or_else(|| conn.notice.clone())
+                .unwrap_or_else(|| "No live engine. Profile viewer only.".to_string());
+            let log_hint = if logs.is_empty() {
+                ""
+            } else {
+                "  live logs available"
+            };
+            format!(" {notice}{log_hint}")
+        };
+        let style =
+            if self.flash.is_some() || matches!(conn.state, ConnectionState::ElevationNeeded(_)) {
+                Style::default().fg(DARK.amber)
+            } else {
+                Style::default().fg(DARK.muted)
+            };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(line2, style)))
+                .style(Style::default().bg(DARK.bg)),
+            Rect {
+                x: area.x,
+                y: area.y + 1,
+                width: area.width,
+                height: 1,
+            },
+        );
+    }
+
+    fn block(&self, title: &str, focused: bool) -> Block<'static> {
+        Block::default()
+            .borders(Borders::ALL)
+            .border_set(self.border_set())
+            .border_style(Style::default().fg(if focused { DARK.accent } else { DARK.border }))
+            .style(Style::default().bg(DARK.panel).fg(DARK.text))
+            .title(Span::styled(
+                format!(" {title} "),
+                Style::default()
+                    .fg(if focused { DARK.accent } else { DARK.text })
+                    .add_modifier(Modifier::BOLD),
+            ))
+    }
+
+    fn draw_sidebar(&mut self, frame: &mut Frame, area: Rect, view: &ViewData) {
+        let focused = self.focus == Focus::Isps && !self.help;
+        let block = self.block("ISPs & Networks", focused);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if view.isps.is_empty() {
+            let lines = vec![
+                Line::from(Span::styled(
+                    "No ISP profiles yet",
+                    Style::default().fg(DARK.text).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "Run the engine or service and browse a blocked site; learned networks appear here.",
+                    Style::default().fg(DARK.muted),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!("Stores scanned: {}", view.stores.len()),
+                    Style::default().fg(DARK.muted),
+                )),
+            ];
+            frame.render_widget(
+                Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }),
+                inner,
+            );
+            return;
+        }
+        let item_height = 2usize;
+        let rows = (inner.height as usize / item_height).max(1);
+        let mut start = 0usize;
+        if self.selected_isp >= rows {
+            start = self.selected_isp + 1 - rows;
+        }
+        let mut y = inner.y;
+        for (offset, isp) in view.isps.iter().enumerate().skip(start).take(rows) {
+            let selected = offset == self.selected_isp;
+            let row_rect = Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: item_height as u16,
+            };
+            self.hits.push(Hit {
+                rect: row_rect,
+                kind: HitKind::Isp(offset),
+            });
+            let style = if selected {
+                Style::default()
+                    .fg(DARK.text)
+                    .bg(DARK.panel_alt)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(DARK.text).bg(DARK.panel)
+            };
+            let marker = if selected { ">" } else { " " };
+            let badge = if isp.detected { "detected" } else { "fallback" };
+            let badge_color = if isp.detected { DARK.green } else { DARK.amber };
+            let line1 = Line::from(vec![
+                Span::styled(
+                    format!(
+                        "{marker} {}",
+                        truncate(&isp.name, inner.width.saturating_sub(2) as usize)
+                    ),
+                    style,
+                ),
+                Span::raw(" "),
+                Span::styled(
+                    badge,
+                    Style::default()
+                        .fg(badge_color)
+                        .bg(style.bg.unwrap_or(DARK.panel)),
+                ),
+            ]);
+            let line2 = Line::from(Span::styled(
+                format!(
+                    "  {} site(s)  {} active  {} net",
+                    isp.site_count(),
+                    isp.active_count(),
+                    isp.networks.len()
+                ),
+                Style::default()
+                    .fg(DARK.muted)
+                    .bg(style.bg.unwrap_or(DARK.panel)),
+            ));
+            frame.render_widget(
+                Paragraph::new(Text::from(vec![line1, line2])).style(style),
+                row_rect,
+            );
+            y += item_height as u16;
+            if y >= inner.y + inner.height {
+                break;
+            }
+        }
+    }
+
+    fn draw_detail(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        view: &ViewData,
+        conn: &ConnectionView,
+        logs: &[String],
+    ) {
+        let Some(isp) = view.isps.get(self.selected_isp) else {
+            let block = self.block("Profiles", false);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            let mut lines = vec![
+                Line::from(Span::styled(
+                    "No ISP profile data available",
+                    Style::default().fg(DARK.text).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(
+                    "Bosphorus stores one discovery profile per network. Once the engine learns a working strategy, the network and its per-site results appear here.",
+                ),
+                Line::from(""),
+                Line::from(Span::styled("Profile stores:", Style::default().fg(DARK.accent))),
+            ];
+            for line in store_access_lines(&view.stores) {
+                lines.push(Line::from(line));
+            }
+            if let ConnectionState::ElevationNeeded(msg) = &conn.state {
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(
+                    msg.clone(),
+                    Style::default().fg(DARK.amber),
+                )));
+            }
+            frame.render_widget(
+                Paragraph::new(Text::from(lines))
+                    .style(Style::default().fg(DARK.text).bg(DARK.panel))
+                    .wrap(Wrap { trim: false }),
+                inner,
+            );
+            return;
+        };
+
+        let network_lines = isp.networks.len().min(3);
+        let info_h = (5 + network_lines as u16).clamp(6, 10);
+        let logs_h = ((area.height as usize * 30 / 100).clamp(6, 12)) as u16;
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(info_h),
+                Constraint::Min(5),
+                Constraint::Length(logs_h),
+            ])
+            .split(area);
+        self.draw_info(frame, chunks[0], isp, view);
+        self.draw_sites(frame, chunks[1], isp, view);
+        self.draw_logs(frame, chunks[2], isp, conn, logs);
+    }
+
+    fn draw_info(&self, frame: &mut Frame, area: Rect, isp: &IspView, view: &ViewData) {
+        let block = self.block("ISP overview", false);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let mut lines: Vec<Line> = Vec::new();
+        lines.push(Line::from(vec![
+            Span::styled(
+                isp.name.clone(),
+                Style::default().fg(DARK.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  "),
+            Span::styled(
+                if isp.detected {
+                    "detected label"
+                } else {
+                    "network fallback"
+                },
+                Style::default().fg(if isp.detected { DARK.green } else { DARK.amber }),
+            ),
+        ]));
+        let mut meta_bits = vec![format!("source: {}", isp.source)];
+        if let Some(asn) = &isp.asn {
+            meta_bits.push(format!("ASN: {asn}"));
+        }
+        if let Some(ip) = &isp.public_ip {
+            meta_bits.push(format!("public IP: {ip}"));
+        }
+        if isp.detected_at_unix > 0 {
+            meta_bits.push(format!(
+                "detected: {}",
+                format_unix_utc(isp.detected_at_unix)
+            ));
+        }
+        lines.push(Line::from(Span::styled(
+            meta_bits.join("  |  "),
+            Style::default().fg(DARK.muted),
+        )));
+        if !isp.detected {
+            let detail = isp
+                .networks
+                .iter()
+                .filter_map(|n| n.meta.as_ref())
+                .find_map(|m| match m.lookup.as_str() {
+                    "failed" => m.lookup_error.clone(),
+                    "disabled" => Some("display-label lookup disabled by setting/flag".to_string()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "display label comes from the network fingerprint".to_string());
+            lines.push(Line::from(Span::styled(
+                format!("  {detail}"),
+                Style::default().fg(DARK.amber),
+            )));
+        }
+        for net in isp.networks.iter().take(3) {
+            let paths = if net.profile_paths.is_empty() {
+                "(profile file not written yet)".to_string()
+            } else {
+                net.profile_paths.join("  |  ")
+            };
+            lines.push(Line::from(vec![
+                Span::styled("profile ", Style::default().fg(DARK.muted)),
+                Span::styled(
+                    format!("[{}]", net.net_key),
+                    Style::default().fg(DARK.accent),
+                ),
+                Span::raw(" "),
+                Span::styled(
+                    format!("{}{}", paths, if net.live { "  (live)" } else { "" }),
+                    Style::default().fg(DARK.text),
+                ),
+            ]));
+        }
+        if isp.networks.len() > 3 {
+            lines.push(Line::from(Span::styled(
+                format!("  +{} more network profile(s)", isp.networks.len() - 3),
+                Style::default().fg(DARK.muted),
+            )));
+        }
+        if lines.len() < inner.height as usize {
+            let stores = store_access_lines(&view.stores);
+            if let Some(last) = stores.last() {
+                lines.push(Line::from(Span::styled(
+                    format!("stores: {last}"),
+                    Style::default().fg(DARK.muted),
+                )));
+            }
+        }
+        frame.render_widget(
+            Paragraph::new(Text::from(lines)).style(Style::default().bg(DARK.panel)),
+            inner,
+        );
+    }
+
+    fn draw_sites(&mut self, frame: &mut Frame, area: Rect, isp: &IspView, _view: &ViewData) {
+        let focused = self.focus == Focus::Sites && !self.help;
+        let sites = flatten_sites(isp);
+        let block = self.block(&format!("Sites  ({} learned)", sites.len()), focused);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        self.last_sites_rect = area;
+        self.hits.push(Hit {
+            rect: area,
+            kind: HitKind::SitesArea,
+        });
+        if sites.is_empty() {
+            let lines = vec![
+                Line::from(Span::styled(
+                    "No sites learned yet for this ISP.",
+                    Style::default().fg(DARK.text).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(
+                    "Browse a blocked site through this network. Bosphorus probes it, finds a working strategy and records the result here.",
+                ),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "Profile files for this ISP are listed above.",
+                    Style::default().fg(DARK.muted),
+                )),
+            ];
+            frame.render_widget(
+                Paragraph::new(Text::from(lines))
+                    .style(Style::default().fg(DARK.text).bg(DARK.panel))
+                    .wrap(Wrap { trim: false }),
+                inner,
+            );
+            return;
+        }
+        let row_count = inner.height.saturating_sub(1) as usize;
+        self.last_site_rows = row_count.max(1);
+        if self.selected_site >= sites.len() {
+            self.selected_site = sites.len() - 1;
+        }
+        if self.selected_site < self.site_scroll {
+            self.site_scroll = self.selected_site;
+        } else if row_count > 0 && self.selected_site >= self.site_scroll + row_count {
+            self.site_scroll = self.selected_site + 1 - row_count;
+        }
+        let w = inner.width as usize;
+        let host_w = (w * 22 / 100).max(8);
+        let status_w = (w * 15 / 100).max(7);
+        let strategy_w = (w * 23 / 100).max(8);
+        let learned_w = (w * 15 / 100).max(7);
+        let verified_w = (w * 12 / 100).max(12);
+        let succ_w = w
+            .saturating_sub(host_w + status_w + strategy_w + learned_w + verified_w)
+            .max(5);
+        let header = Line::from(Span::styled(
+            format!(
+                "{} {} {} {} {} {}",
+                pad_col("HOST", host_w),
+                pad_col("STATUS", status_w),
+                pad_col("STRATEGY", strategy_w),
+                pad_col("LEARNED", learned_w),
+                pad_col("VERIFIED", verified_w),
+                pad_col("OK/TRIAL", succ_w),
+            ),
+            Style::default().fg(DARK.muted).add_modifier(Modifier::BOLD),
+        ));
+        frame.render_widget(
+            Paragraph::new(header).style(Style::default().bg(DARK.panel)),
+            Rect {
+                x: inner.x,
+                y: inner.y,
+                width: inner.width,
+                height: 1,
+            },
+        );
+        let now = now_unix();
+        let mut y = inner.y + 1;
+        for (index, (_, site)) in sites
+            .iter()
+            .enumerate()
+            .skip(self.site_scroll)
+            .take(row_count)
+        {
+            let selected = index == self.selected_site;
+            let row_rect = Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: 1,
+            };
+            self.hits.push(Hit {
+                rect: row_rect,
+                kind: HitKind::Site(index),
+            });
+            let base = if selected {
+                Style::default()
+                    .fg(DARK.text)
+                    .bg(DARK.panel_alt)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(DARK.text).bg(DARK.panel)
+            };
+            let status_color = match site.phase {
+                bosphorus_core::NetPhase::Active if !site.is_attention() => DARK.green,
+                bosphorus_core::NetPhase::Exhausted => DARK.red,
+                _ => DARK.amber,
+            };
+            let host_label = format!(
+                "{}{}",
+                site.host,
+                if site.family == "IPv6" { " v6" } else { "" }
+            );
+            let line = Line::from(vec![
+                Span::styled(pad_col(truncate(&host_label, host_w), host_w), base),
+                Span::styled(
+                    pad_col(truncate(&site.status_label(), status_w), status_w),
+                    Style::default()
+                        .fg(status_color)
+                        .bg(base.bg.unwrap_or(DARK.panel)),
+                ),
+                Span::styled(
+                    pad_col(truncate(&site.strategy_label(), strategy_w), strategy_w),
+                    base,
+                ),
+                Span::styled(
+                    pad_col(truncate(&site.learned_label(), learned_w), learned_w),
+                    Style::default()
+                        .fg(DARK.muted)
+                        .bg(base.bg.unwrap_or(DARK.panel)),
+                ),
+                Span::styled(
+                    pad_col(truncate(&site.verified_label(now), verified_w), verified_w),
+                    Style::default()
+                        .fg(DARK.muted)
+                        .bg(base.bg.unwrap_or(DARK.panel)),
+                ),
+                Span::styled(
+                    pad_col(
+                        truncate(&format!("{}/{}", site.successes, site.trials), succ_w),
+                        succ_w,
+                    ),
+                    Style::default()
+                        .fg(DARK.muted)
+                        .bg(base.bg.unwrap_or(DARK.panel)),
+                ),
+            ]);
+            frame.render_widget(Paragraph::new(line).style(base), row_rect);
+            y += 1;
+            if y >= inner.y + inner.height {
+                break;
+            }
+        }
+        if sites.len() > row_count && row_count > 0 {
+            let scroll_hint = format!(
+                " {}-{} of {} ",
+                self.site_scroll + 1,
+                (self.site_scroll + row_count).min(sites.len()),
+                sites.len()
+            );
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    scroll_hint,
+                    Style::default().fg(DARK.muted).bg(DARK.panel),
+                )))
+                .alignment(Alignment::Right),
+                Rect {
+                    x: inner.x,
+                    y: inner.y + inner.height.saturating_sub(1),
+                    width: inner.width,
+                    height: 1,
+                },
+            );
+        }
+    }
+
+    fn draw_logs(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        isp: &IspView,
+        conn: &ConnectionView,
+        logs: &[String],
+    ) {
+        let focused = self.focus == Focus::Logs && !self.help;
+        let sites = flatten_sites(isp);
+        let selected_host = sites.get(self.selected_site).map(|(_, s)| s.host.clone());
+        let scope = if self.logs_all {
+            "all logs".to_string()
+        } else if let Some(host) = &selected_host {
+            format!("site: {host}")
+        } else {
+            "all logs".to_string()
+        };
+        let block = self.block(
+            &format!("Logs - {scope}  ({})  [a: toggle]", logs.len()),
+            focused,
+        );
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        self.last_logs_rect = inner;
+        self.hits.push(Hit {
+            rect: inner,
+            kind: HitKind::Logs,
+        });
+        if logs.is_empty() {
+            let msg = match &conn.state {
+                ConnectionState::Live(_) => {
+                    if self.logs_all || selected_host.is_none() {
+                        "No runtime log lines yet.".to_string()
+                    } else {
+                        "No log lines for this site yet.".to_string()
+                    }
+                }
+                ConnectionState::ElevationNeeded(_) => {
+                    "Live logs require a service IPC connection (press E to request elevation)."
+                        .to_string()
+                }
+                _ => "No live engine logs available. Start the engine or service to stream logs."
+                    .to_string(),
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    msg,
+                    Style::default().fg(DARK.muted).bg(DARK.panel),
+                )))
+                .wrap(Wrap { trim: false }),
+                inner,
+            );
+            return;
+        }
+        let rows = inner.height as usize;
+        self.last_logs_rows = rows.max(1);
+        let max_scroll = logs.len().saturating_sub(rows);
+        if self.log_scroll > max_scroll {
+            self.log_scroll = max_scroll;
+        }
+        let end = logs.len().saturating_sub(self.log_scroll);
+        let start = end.saturating_sub(rows);
+        let width = inner.width as usize;
+        let lines: Vec<Line> = logs[start..end]
+            .iter()
+            .map(|line| {
+                let lower = line.to_ascii_lowercase();
+                let color = if lower.contains("error") || lower.contains("exhausted") {
+                    DARK.red
+                } else if lower.contains("warn") || lower.contains("demoted") {
+                    DARK.amber
+                } else if line.contains("promoted") || line.contains("applied") {
+                    DARK.green
+                } else {
+                    DARK.text
+                };
+                Line::from(Span::styled(
+                    truncate(line, width),
+                    Style::default().fg(color).bg(DARK.panel),
+                ))
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(Text::from(lines)).style(Style::default().bg(DARK.panel)),
+            inner,
+        );
+    }
+
+    fn draw_footer(&self, frame: &mut Frame, area: Rect) {
+        let hint = " Up/Down move  Tab pane  Enter open  Esc back  a logs  E elevate  r refresh  ? help  q quit ";
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate(hint, area.width as usize),
+                Style::default().fg(DARK.muted).bg(DARK.bg),
+            ))),
+            area,
+        );
+    }
+
+    fn draw_help(&self, frame: &mut Frame, area: Rect) {
+        let w = area.width.min(76);
+        let h = area.height.min(22);
+        let popup = Rect {
+            x: area.x + (area.width.saturating_sub(w)) / 2,
+            y: area.y + (area.height.saturating_sub(h)) / 2,
+            width: w,
+            height: h,
+        };
+        frame.render_widget(Clear, popup);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_set(self.border_set())
+            .border_style(Style::default().fg(DARK.accent))
+            .style(Style::default().bg(DARK.panel).fg(DARK.text))
+            .title(Span::styled(
+                " Keyboard & mouse ",
+                Style::default()
+                    .fg(DARK.accent)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        let lines = vec![
+            Line::from(Span::styled(
+                "Navigation",
+                Style::default()
+                    .fg(DARK.accent)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from("  Up/Down or j/k     move selection / scroll logs"),
+            Line::from("  Tab / Shift-Tab    switch pane: ISPs -> Sites -> Logs"),
+            Line::from("  Enter              open ISP detail / focus next pane"),
+            Line::from("  Esc                back to ISP list"),
+            Line::from("  PgUp/PgDn Home/End move by page / jump"),
+            Line::from("  Mouse              click ISP or site row, wheel scrolls"),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Actions",
+                Style::default()
+                    .fg(DARK.accent)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from("  a                  logs: selected site / all logs"),
+            Line::from("  E                  request elevation for service IPC"),
+            Line::from("  r                  rescan profile stores now"),
+            Line::from("  q or Ctrl-C        quit"),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Viewer notes",
+                Style::default()
+                    .fg(DARK.accent)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from("  Detected ISP labels are cached display metadata only."),
+            Line::from("  Fallback labels come from the network fingerprint."),
+            Line::from("  Old profiles without provenance show 'unknown'."),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Press Esc to close",
+                Style::default().fg(DARK.muted),
+            )),
+        ];
+        frame.render_widget(
+            Paragraph::new(Text::from(lines))
+                .style(Style::default().bg(DARK.panel).fg(DARK.text))
+                .wrap(Wrap { trim: false }),
+            inner,
+        );
+    }
+}
+
+fn flatten_sites(isp: &IspView) -> Vec<(usize, &SiteView)> {
+    let mut out = Vec::new();
+    for (ni, net) in isp.networks.iter().enumerate() {
+        for site in &net.sites {
+            out.push((ni, site));
+        }
+    }
+    out.sort_by(|a, b| {
+        a.1.host
+            .cmp(&b.1.host)
+            .then_with(|| a.1.family.cmp(&b.1.family))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    out
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    if max <= 1 {
+        return s.chars().take(1).collect();
+    }
+    let mut out: String = s.chars().take(max - 1).collect();
+    out.push('~');
+    out
+}
+
+fn pad_col(s: impl AsRef<str>, width: usize) -> String {
+    let s = s.as_ref();
+    let count = s.chars().count();
+    if count >= width {
+        return s.chars().take(width).collect();
+    }
+    let mut out = s.to_string();
+    out.push_str(&" ".repeat(width - count));
+    out
+}
+
+struct TermGuard {
+    mouse_captured: bool,
+}
+
+impl TermGuard {
+    fn enter() -> anyhow::Result<Self> {
+        enable_raw_mode().context("enabling terminal raw mode")?;
+        let mut stdout = io::stdout();
+        execute!(stdout, EnterAlternateScreen).context("entering alternate screen")?;
+        let mouse_captured = execute!(stdout, EnableMouseCapture).is_ok();
+        Ok(Self { mouse_captured })
+    }
+}
+
+impl Drop for TermGuard {
+    fn drop(&mut self) {
+        let mut stdout = io::stdout();
+        if self.mouse_captured {
+            let _ = execute!(stdout, DisableMouseCapture);
+        }
+        let _ = execute!(stdout, LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+    }
+}
+
+pub fn run_profiles(opts: TuiOptions) -> anyhow::Result<()> {
+    let plain = opts.plain
+        || std::env::var("TERM")
+            .map(|t| t.eq_ignore_ascii_case("dumb"))
+            .unwrap_or(false)
+        || !io::stdout().is_terminal();
+    if plain {
+        return run_plain(opts);
+    }
+
+    let guard = match TermGuard::enter() {
+        Ok(g) => g,
+        Err(_) => return run_plain(opts),
+    };
+    let stores = stores_with_override(opts.profile_dir_override.as_deref());
+    let shared = Arc::new(Shared::new(opts.service_installed, opts.elevated));
+    let worker = Worker::spawn(Arc::clone(&shared), stores);
+    let mut app = App::new(Arc::clone(&shared), opts);
+
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+    let result = (|| -> anyhow::Result<()> {
+        loop {
+            let gen = {
+                let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.generation
+            };
+            if gen != app.last_gen {
+                app.last_gen = gen;
+                app.sync_desired();
+                app.dirty = true;
+            }
+            if app.dirty {
+                let (view, conn, logs) = {
+                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    (st.view.clone(), st.connection.clone(), st.logs.clone())
+                };
+                app.validate_selection(&view);
+                terminal.draw(|f| app.draw(f, &view, &conn, &logs))?;
+                app.dirty = false;
+            }
+            if event::poll(Duration::from_millis(80))? {
+                match event::read()? {
+                    Event::Key(k) => app.handle_key(k),
+                    Event::Mouse(m) => app.handle_mouse(m.kind, m.column, m.row),
+                    Event::Resize(_, _) => app.dirty = true,
+                    _ => {}
+                }
+            }
+            if app.exit {
+                break;
+            }
+        }
+        Ok(())
+    })();
+    // Restore the terminal before the worker join can delay exit.
+    drop(guard);
+    drop(worker);
+    result
+}
+
+fn plain_text(
+    view: &ViewData,
+    conn: &ConnectionView,
+    logs: &[String],
+    selected: Option<usize>,
+) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "BOSPHORUS {}  [{}]\n",
+        view.snapshot
+            .as_ref()
+            .map(|s| format!("v{} core {}", s.hello.app_version, s.hello.core_version))
+            .unwrap_or_else(|| format!("core {}", bosphorus_core::VERSION)),
+        match &conn.state {
+            ConnectionState::Live(LiveSource::Service) => "live service",
+            ConnectionState::Live(LiveSource::Engine) => "live engine",
+            ConnectionState::Connecting => "connecting",
+            ConnectionState::ElevationNeeded(_) => "elevation needed",
+            ConnectionState::FilesOnly(_) => "saved profiles",
+        }
+    ));
+    out.push_str("----------------------------------------------------------------\n");
+    match &conn.state {
+        ConnectionState::ElevationNeeded(msg) | ConnectionState::FilesOnly(msg) => {
+            out.push_str(&format!("NOTICE: {msg}\n"));
+        }
+        _ => {}
+    }
+    for line in store_access_lines(&view.stores) {
+        out.push_str(&format!("STORE: {line}\n"));
+    }
+    if let Some(snap) = &view.snapshot {
+        out.push_str(&format!(
+            "LIVE: packets={} flows={}/{} dns_queries={} dns_fixed={} targets={}\n",
+            snap.stats.packets,
+            snap.stats.flows,
+            snap.stats.flow_cap,
+            snap.stats.dns_queries,
+            snap.stats.dns_rewritten,
+            snap.targets.len()
+        ));
+    }
+    if view.isps.is_empty() {
+        out.push_str("\nNo ISP profiles found. No sites learned yet.\n");
+        return out;
+    }
+    out.push_str("\nISPs / networks:\n");
+    for (i, isp) in view.isps.iter().enumerate() {
+        out.push_str(&format!(
+            "  {}. {} [{}] - {} site(s)\n",
+            i + 1,
+            isp.name,
+            if isp.detected { "detected" } else { "fallback" },
+            isp.site_count()
+        ));
+    }
+    if let Some(isp) = selected.and_then(|i| view.isps.get(i)) {
+        out.push_str(&format!("\nISP: {}\n", isp.name));
+        out.push_str(&format!("Source: {}\n", isp.source));
+        if let Some(asn) = &isp.asn {
+            out.push_str(&format!("ASN: {asn}\n"));
+        }
+        if let Some(ip) = &isp.public_ip {
+            out.push_str(&format!("Public IP: {ip}\n"));
+        }
+        out.push_str("Profile files:\n");
+        for net in &isp.networks {
+            if net.profile_paths.is_empty() {
+                out.push_str(&format!("  {} (not written yet)\n", net.net_key));
+            } else {
+                for path in &net.profile_paths {
+                    out.push_str(&format!("  {}  [{}]\n", path, net.net_key));
+                }
+            }
+        }
+        let sites = flatten_sites(isp);
+        if sites.is_empty() {
+            out.push_str("\nNo sites learned yet for this ISP.\n");
+        } else {
+            out.push_str("\nSites:\n");
+            let now = now_unix();
+            for (_, site) in sites {
+                out.push_str(&format!(
+                    "  {} [{}]  status={}  strategy={}  learned={}  verified={}  ok/trials={}/{}\n",
+                    site.host,
+                    site.family,
+                    site.status_label(),
+                    site.strategy_label(),
+                    site.learned_label(),
+                    site.verified_label(now),
+                    site.successes,
+                    site.trials
+                ));
+            }
+        }
+        if !logs.is_empty() {
+            out.push_str("\nLogs:\n");
+            for line in logs {
+                out.push_str(&format!("  {line}\n"));
+            }
+        }
+    }
+    out
+}
+
+fn run_plain(opts: TuiOptions) -> anyhow::Result<()> {
+    let stores = stores_with_override(opts.profile_dir_override.as_deref());
+    let shared = Arc::new(Shared::new(opts.service_installed, opts.elevated));
+    let worker = Worker::spawn(Arc::clone(&shared), stores);
+    // Let the worker load profiles and make one short IPC attempt.
+    thread::sleep(Duration::from_millis(900));
+    let (mut view, mut conn, mut logs) = {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        (st.view.clone(), st.connection.clone(), st.logs.clone())
+    };
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    if !interactive {
+        println!(
+            "{}",
+            plain_text(&view, &conn, &logs, (!view.isps.is_empty()).then_some(0))
+        );
+        shared.stop.store(true, Ordering::SeqCst);
+        drop(worker);
+        return Ok(());
+    }
+    loop {
+        {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            view = st.view.clone();
+            conn = st.connection.clone();
+            logs = st.logs.clone();
+        }
+        print!("\x1b[2J\x1b[H{}", plain_text(&view, &conn, &logs, None));
+        print!("\nSelect ISP number for detail (q to quit): ");
+        let _ = io::stdout().flush();
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line).is_err() {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("q") {
+            break;
+        }
+        if let Ok(n) = trimmed.parse::<usize>() {
+            if n >= 1 && n <= view.isps.len() {
+                let idx = n - 1;
+                {
+                    let mut desired = shared.desired.lock().unwrap_or_else(|e| e.into_inner());
+                    let sites = flatten_sites(&view.isps[idx]);
+                    desired.log_site = sites.first().map(|(_, s)| s.host.clone());
+                }
+                thread::sleep(Duration::from_millis(600));
+                {
+                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    view = st.view.clone();
+                    conn = st.connection.clone();
+                    logs = st.logs.clone();
+                }
+                print!(
+                    "\x1b[2J\x1b[H{}",
+                    plain_text(&view, &conn, &logs, Some(idx))
+                );
+                print!("\nPress Enter to continue...");
+                let _ = io::stdout().flush();
+                let mut pause = String::new();
+                let _ = io::stdin().read_line(&mut pause);
+            }
+        }
+    }
+    shared.stop.store(true, Ordering::SeqCst);
+    drop(worker);
+    Ok(())
+}
+
+/// One row for the compact launcher menu.
+#[derive(Clone, Debug)]
+pub struct MenuRow {
+    pub label: String,
+    pub hint: String,
+}
+
+/// Modern dark-first menu used by the Windows launcher. Returns the selected
+/// index, or `None` when the user quits with q/Esc. The caller handles the
+/// selected action after the terminal is restored.
+pub fn run_menu(
+    title: &str,
+    subtitle: &str,
+    rows: &[MenuRow],
+    ascii: bool,
+) -> anyhow::Result<Option<usize>> {
+    let guard = TermGuard::enter()?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+    let border_set = if ascii {
+        border_symbols::Set {
+            top_left: "+",
+            top_right: "+",
+            bottom_left: "+",
+            bottom_right: "+",
+            vertical_left: "|",
+            vertical_right: "|",
+            horizontal_top: "-",
+            horizontal_bottom: "-",
+        }
+    } else {
+        border_symbols::ROUNDED
+    };
+    let mut selected = 0usize;
+    let result = (|| -> anyhow::Result<Option<usize>> {
+        loop {
+            let mut hits: Vec<(Rect, usize)> = Vec::new();
+            terminal.draw(|frame| {
+                let area = frame.area();
+                frame.render_widget(Block::default().style(Style::default().bg(DARK.bg)), area);
+                if area.width < 50 || area.height < 12 {
+                    frame.render_widget(
+                        Paragraph::new("BOSPHORUS\nTerminal too small.")
+                            .style(Style::default().fg(DARK.text).bg(DARK.bg)),
+                        area,
+                    );
+                    return;
+                }
+                let w = area.width.min(86);
+                let h = area.height.min((rows.len() as u16 + 9).max(12));
+                let rect = Rect {
+                    x: area.x + (area.width - w) / 2,
+                    y: area.y + (area.height - h) / 2,
+                    width: w,
+                    height: h,
+                };
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_set(border_set)
+                    .border_style(Style::default().fg(DARK.accent))
+                    .style(Style::default().bg(DARK.panel).fg(DARK.text))
+                    .title(Span::styled(
+                        format!(" {title} "),
+                        Style::default()
+                            .fg(DARK.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                let inner = block.inner(rect);
+                frame.render_widget(block, rect);
+                let chunks = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Length(2),
+                        Constraint::Min((rows.len() as u16).max(1)),
+                        Constraint::Length(2),
+                    ])
+                    .split(inner);
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        truncate(subtitle, chunks[0].width as usize),
+                        Style::default().fg(DARK.muted),
+                    )))
+                    .style(Style::default().bg(DARK.panel)),
+                    chunks[0],
+                );
+                for (idx, row) in rows.iter().enumerate() {
+                    let y = chunks[1].y + idx as u16;
+                    if y >= chunks[1].y + chunks[1].height {
+                        break;
+                    }
+                    let row_rect = Rect {
+                        x: chunks[1].x,
+                        y,
+                        width: chunks[1].width,
+                        height: 1,
+                    };
+                    hits.push((row_rect, idx));
+                    let sel = idx == selected;
+                    let style = if sel {
+                        Style::default()
+                            .fg(DARK.text)
+                            .bg(DARK.panel_alt)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(DARK.text).bg(DARK.panel)
+                    };
+                    let line = Line::from(format!(
+                        "{} {:>2}. {}",
+                        if sel { ">" } else { " " },
+                        idx + 1,
+                        truncate(&row.label, chunks[1].width.saturating_sub(8) as usize)
+                    ))
+                    .style(style);
+                    frame.render_widget(Paragraph::new(line).style(style), row_rect);
+                }
+                let hint = rows.get(selected).map(|r| r.hint.as_str()).unwrap_or("");
+                let footer = vec![
+                    Line::from(Span::styled(
+                        truncate(&format!("  {hint}"), chunks[2].width as usize),
+                        Style::default().fg(DARK.muted),
+                    )),
+                    Line::from(Span::styled(
+                        "  Up/Down move  Enter select  Q quit",
+                        Style::default().fg(DARK.muted),
+                    )),
+                ];
+                frame.render_widget(
+                    Paragraph::new(Text::from(footer)).style(Style::default().bg(DARK.panel)),
+                    chunks[2],
+                );
+            })?;
+            if event::poll(Duration::from_millis(120))? {
+                match event::read()? {
+                    Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            selected =
+                                (selected + rows.len().saturating_sub(1)) % rows.len().max(1);
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            selected = (selected + 1) % rows.len().max(1);
+                        }
+                        KeyCode::Enter => return Ok(Some(selected)),
+                        KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => return Ok(None),
+                        _ => {}
+                    },
+                    Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                        if let Some((_, idx)) = hits.iter().find(|(r, _)| {
+                            m.column >= r.x
+                                && m.column < r.x + r.width
+                                && m.row >= r.y
+                                && m.row < r.y + r.height
+                        }) {
+                            selected = *idx;
+                            return Ok(Some(selected));
+                        }
+                    }
+                    Event::Resize(_, _) => {}
+                    _ => {}
+                }
+            }
+        }
+    })();
+    drop(guard);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncation_and_padding_respect_widths() {
+        assert_eq!(truncate("abcdef", 4), "abc~");
+        assert_eq!(truncate("abc", 4), "abc");
+        assert_eq!(pad_col("ab", 4), "ab  ");
+        assert_eq!(pad_col("abcdef", 4), "abcd");
+    }
+
+    #[test]
+    fn plain_text_has_friendly_empty_state() {
+        let view = ViewData::default();
+        let conn = ConnectionView::default();
+        let text = plain_text(&view, &conn, &[], None);
+        assert!(text.contains("No ISP profiles found"));
+        assert!(text.contains("No sites learned yet"));
+        assert!(!text.contains('┌'));
+    }
+
+    fn sample_view() -> ViewData {
+        use crate::profiles::NetworkMeta;
+        use crate::view::{IspView, NetworkView};
+        use bosphorus_core::LearnedVia;
+        let meta = NetworkMeta {
+            version: 1,
+            net_key: "abc123".into(),
+            network_human: "v2;if=x;name=Wi-Fi;gw4=192.168.1.1".into(),
+            lookup: "ok".into(),
+            isp_name: Some("Example Telecom".into()),
+            asn: Some("AS64500".into()),
+            public_ip: Some("203.0.113.7".into()),
+            lookup_error: None,
+            detected_at_unix: 1_700_000_000,
+            source: "encrypted DNS (DoH TXT ASN)".into(),
+        };
+        let site = SiteView {
+            key: "discord.com".into(),
+            host: "discord.com".into(),
+            family: "IPv4".into(),
+            phase: bosphorus_core::NetPhase::Active,
+            active_strategy: Some("fake(ttl=5)+frag@2(rev)".into()),
+            active_is_passthrough: false,
+            learned_via: Some(LearnedVia::Seed {
+                tier: "domain_sibling".into(),
+            }),
+            last_verified_unix: 1_700_000_050,
+            last_failure_unix: 0,
+            consecutive_failure: 0,
+            probation: false,
+            trials: 27,
+            successes: 27,
+            tried: 1,
+            total: 27,
+            in_flight: 0,
+            from_disk: false,
+            best: None,
+            live: true,
+        };
+        let network = NetworkView {
+            net_key: "abc123".into(),
+            display_name: "Example Telecom".into(),
+            network_human: meta.network_human.clone(),
+            meta: Some(meta),
+            profile_paths: vec!["C:\\ProgramData\\Bosphorus\\profiles\\abc123.json".into()],
+            stores: vec!["service store".into()],
+            modified_unix: 1_700_000_050,
+            live: true,
+            sites: vec![site],
+        };
+        let isp = IspView {
+            id: "isp:example telecom".into(),
+            name: "Example Telecom".into(),
+            source: "encrypted DNS (DoH TXT ASN)".into(),
+            detected: true,
+            asn: Some("AS64500".into()),
+            public_ip: Some("203.0.113.7".into()),
+            detected_at_unix: 1_700_000_000,
+            networks: vec![network],
+        };
+        ViewData {
+            isps: vec![isp],
+            stores: vec![],
+            snapshot: None,
+            live_source: Some(LiveSource::Service),
+            generated_unix: 1_700_000_060,
+        }
+    }
+
+    fn render_to_text(
+        view: &ViewData,
+        conn: &ConnectionView,
+        logs: &[String],
+        ascii: bool,
+    ) -> String {
+        let shared = Arc::new(Shared::new(false, true));
+        {
+            let mut st = shared.state.lock().unwrap();
+            st.view = view.clone();
+            st.connection = conn.clone();
+            st.logs = logs.to_vec();
+        }
+        let mut app = App::new(
+            Arc::clone(&shared),
+            TuiOptions {
+                ascii,
+                plain: false,
+                profile_dir_override: None,
+                service_installed: false,
+                elevated: true,
+                request_elevation: None,
+            },
+        );
+        app.validate_selection(view);
+        let backend = ratatui::backend::TestBackend::new(140, 34);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f, view, conn, logs)).unwrap();
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                if let Some(cell) = buf.cell((x, y)) {
+                    out.push_str(cell.symbol());
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn detail_view_renders_isp_profile_sites_and_logs() {
+        let view = sample_view();
+        let conn = ConnectionView {
+            state: ConnectionState::Live(LiveSource::Service),
+            service_installed: true,
+            elevated: true,
+            notice: None,
+        };
+        let logs = vec![
+            "[live] 2023-11-14 22:13:20Z INFO [strategy] [discord.com] applied fake(ttl=5)+frag@2(rev)".to_string(),
+        ];
+        let text = render_to_text(&view, &conn, &logs, false);
+        assert!(text.contains("BOSPHORUS"), "{text}");
+        assert!(text.contains("LIVE SERVICE"), "{text}");
+        assert!(text.contains("Example Telecom"), "{text}");
+        assert!(text.contains("AS64500"), "{text}");
+        assert!(text.contains("abc123.json"), "{text}");
+        assert!(text.contains("discord.com"), "{text}");
+        assert!(text.contains("fake(ttl=5)"), "{text}");
+        assert!(text.contains("seed: sibling"), "{text}");
+        assert!(text.contains("applied"), "{text}");
+
+        let ascii = render_to_text(&view, &conn, &logs, true);
+        assert!(
+            ascii.contains('+'),
+            "ASCII mode must draw + corners: {ascii}"
+        );
+        assert!(
+            !ascii.contains('╭'),
+            "ASCII mode must not emit rounded box glyphs"
+        );
+    }
+
+    #[test]
+    fn detail_view_renders_friendly_empty_site_state() {
+        let mut view = sample_view();
+        view.isps[0].networks[0].sites.clear();
+        let conn = ConnectionView {
+            state: ConnectionState::FilesOnly("no live engine".into()),
+            service_installed: false,
+            elevated: false,
+            notice: None,
+        };
+        let text = render_to_text(&view, &conn, &[], true);
+        assert!(
+            text.contains("No sites learned yet for this ISP."),
+            "{text}"
+        );
+        assert!(text.contains("SAVED PROFILES"), "{text}");
+    }
+}

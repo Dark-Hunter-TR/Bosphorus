@@ -20,7 +20,9 @@ required-features = ["linux-runtime"]
 [dependencies]
 bosphorus-core = { path = "../bosphorus-core" }
 bosphorus-linux = { path = "../bosphorus-linux" }
+bosphorus-ui = { path = "../bosphorus-ui" }
 anyhow = { workspace = true }
+libc = "0.2"
 ctrlc = "3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

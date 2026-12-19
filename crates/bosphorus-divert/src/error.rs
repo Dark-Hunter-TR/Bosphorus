@@ -67,6 +67,8 @@ pub enum DivertError {
     Shutdown(WinError),
     #[error("WinDivertHelperCalcChecksums failed: {0}")]
     Checksum(WinError),
+    #[error("WinDivertHelperEvalFilter failed: {0}")]
+    Filter(WinError),
 }
 
 #[cfg(test)]

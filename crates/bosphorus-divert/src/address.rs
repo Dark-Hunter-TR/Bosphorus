@@ -29,6 +29,15 @@ impl Address {
     pub fn outbound(&self) -> bool {
         self.0.outbound()
     }
+    pub fn set_outbound(&mut self, v: bool) {
+        self.0.set_outbound(v);
+    }
+    pub fn set_ipv6(&mut self, v: bool) {
+        self.0.set_ipv6(v);
+    }
+    pub fn set_loopback(&mut self, v: bool) {
+        self.0.set_loopback(v);
+    }
     pub fn impostor(&self) -> bool {
         self.0.impostor()
     }

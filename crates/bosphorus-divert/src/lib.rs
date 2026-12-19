@@ -37,7 +37,7 @@ mod param;
 
 pub use address::{Address, ADDRESS_SIZE};
 pub use checksum::{calc_checksums, ChecksumFlags};
-pub use compile::{compile_filter, FilterCompileError};
+pub use compile::{compile_filter, eval_filter, FilterCompileError};
 pub use error::{DivertError, WinError};
 pub use handle::{Recv, WinDivertHandle};
 pub use open::{Layer, OpenFlags};

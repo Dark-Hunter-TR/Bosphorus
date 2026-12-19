@@ -87,14 +87,10 @@ pub enum Msg {
     MenuAbout,
     MenuLanguage,
     MenuQuit,
-    TuiHelp,
     TuiSvcInstalled,
     TuiSvcNotInstalled,
     TuiElevatedStarted,
     TuiPressKey,
-    TuiProfileNone,
-    TuiProfileDeletePrompt,
-    TuiProfileDeleted,
 }
 
 pub fn t(m: Msg) -> &'static str {
@@ -191,9 +187,6 @@ pub fn t(m: Msg) -> &'static str {
         (En, MenuQuit) => "Quit",
         (Tr, MenuQuit) => "Çık",
 
-        (En, TuiHelp) => "\u{2191}\u{2193} move   Enter select   L language   Q quit",
-        (Tr, TuiHelp) => "\u{2191}\u{2193} gez   Enter seç   L dil   Q çık",
-
         (En, TuiSvcInstalled) => "Service: installed",
         (Tr, TuiSvcInstalled) => "Hizmet: kurulu",
 
@@ -205,15 +198,6 @@ pub fn t(m: Msg) -> &'static str {
 
         (En, TuiPressKey) => "Press Enter to close this window.",
         (Tr, TuiPressKey) => "Bu pencereyi kapatmak için Enter'a basın.",
-
-        (En, TuiProfileNone) => "No discovery profile yet — nothing has been learned.",
-        (Tr, TuiProfileNone) => "Henüz keşif profili yok — hiçbir şey öğrenilmedi.",
-
-        (En, TuiProfileDeletePrompt) => "Type d + Enter to delete this profile and relearn, or just Enter to go back:",
-        (Tr, TuiProfileDeletePrompt) => "Bu profili silip yeniden öğrenmek için d + Enter, geri dönmek için sadece Enter:",
-
-        (En, TuiProfileDeleted) => "Profile deleted. Bosphorus will relearn from scratch.",
-        (Tr, TuiProfileDeleted) => "Profil silindi. Bosphorus sıfırdan öğrenecek.",
     }
 }
 
@@ -559,16 +543,6 @@ mod tests {
         assert!(launcher_uninstall_ok().contains("kaldırıldı"));
         assert_eq!(t(Msg::MenuRunOnce), "Bir kez çalıştır (yalnızca bu oturum)");
 
-        set(Lang::En);
-    }
-
-    #[test]
-    fn tui_help_uses_arrow_glyphs_in_both_langs() {
-        let _guard = lock_lang();
-        set(Lang::En);
-        assert!(t(Msg::TuiHelp).contains('\u{2191}') && t(Msg::TuiHelp).contains("quit"));
-        set(Lang::Tr);
-        assert!(t(Msg::TuiHelp).contains('\u{2191}') && t(Msg::TuiHelp).contains("çık"));
         set(Lang::En);
     }
 }

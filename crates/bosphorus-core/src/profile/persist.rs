@@ -61,6 +61,41 @@ pub struct PersistedRuleOut {
     pub failed_at_unix: u64,
 }
 
+/// How the active strategy for a target was first learned. Additive metadata
+/// for the profile viewer; it never influences discovery decisions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LearnedVia {
+    /// Found by walking the discovery grid in order.
+    GridSweep,
+    /// Offered out of grid order by a seed tier.
+    Seed { tier: String },
+    /// Inherited from a parent domain and verified on this host.
+    Inherited { parent: String },
+    /// Forced single-strategy run.
+    Forced,
+}
+
+impl LearnedVia {
+    pub fn describe(&self) -> String {
+        match self {
+            LearnedVia::GridSweep => "grid sweep".to_string(),
+            LearnedVia::Seed { tier } => {
+                let short = match tier.as_str() {
+                    "domain_sibling" => "sibling",
+                    "house_strategy" => "house",
+                    "session_evidence" => "session",
+                    "isp_pool" => "isp pool",
+                    other => other,
+                };
+                format!("seed: {short}")
+            }
+            LearnedVia::Inherited { parent } => format!("inherited: {parent}"),
+            LearnedVia::Forced => "forced".to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PersistedTarget {
     pub key: String,
@@ -80,6 +115,15 @@ pub struct PersistedTarget {
     /// Completed exhaustion backoff rounds. Absent in older files.
     #[serde(default)]
     pub exhausted_attempts: u8,
+    /// Provenance of the active strategy. Absent in older files.
+    #[serde(default)]
+    pub learned_via: Option<LearnedVia>,
+    /// Unix seconds of the last observed success. `0` = not recorded.
+    #[serde(default)]
+    pub last_verified_unix: u64,
+    /// Unix seconds of the last observed failure. `0` = not recorded.
+    #[serde(default)]
+    pub last_failure_unix: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -264,6 +308,9 @@ mod tests {
                 grid_size_at_exhaustion: None,
                 ruled_out: vec![],
                 exhausted_attempts: 0,
+                learned_via: None,
+                last_verified_unix: 0,
+                last_failure_unix: 0,
             }],
         )
     }
@@ -314,6 +361,29 @@ mod tests {
         let pt: PersistedTarget =
             serde_json::from_str(json).expect("old-format target still loads");
         assert_eq!(pt.injector_hops, None);
+        assert_eq!(pt.learned_via, None);
+        assert_eq!(pt.last_verified_unix, 0);
+        assert_eq!(pt.last_failure_unix, 0);
+    }
+
+    #[test]
+    fn provenance_and_verification_fields_round_trip() {
+        let mut f = sample();
+        f.targets[0].learned_via = Some(LearnedVia::Seed {
+            tier: "domain_sibling".into(),
+        });
+        f.targets[0].last_verified_unix = 1_700_000_000;
+        f.targets[0].last_failure_unix = 1_699_999_000;
+        let json = serde_json::to_string(&f).unwrap();
+        let back: ProfileFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            back.targets[0].learned_via,
+            Some(LearnedVia::Seed {
+                tier: "domain_sibling".into()
+            })
+        );
+        assert_eq!(back.targets[0].last_verified_unix, 1_700_000_000);
+        assert_eq!(back.targets[0].last_failure_unix, 1_699_999_000);
     }
 
     #[test]
