@@ -85,6 +85,7 @@ dependencies = [
  "bosphorus-core",
  "libc",
  "nfq",
+ "tracing",
 ]
 
 [[package]]

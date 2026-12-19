@@ -29,6 +29,12 @@ packet path, firewall rollback, checksum/offload edge cases, and clean
 installation/removal have not yet passed network-namespace integration tests.
 Do not treat this as production-ready DPI-bypass software.
 
+The bundled `nftables.nft` deliberately queues only the packets the engine
+can act on: TCP SYN-ACK/RST/FIN, TLS handshake records, short inbound
+alert/application-data records, and padded outbound QUIC attempts on the
+configured TLS ports. Local/loopback traffic and packets carrying Bosphorus's
+fwmark bypass NFQUEUE, so full-MSS downloads do not exhaust the queue.
+
 ## Installing packages
 
 Linux release tags use the `linux-vX.Y.Z` form. Pre-release tags such as

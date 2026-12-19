@@ -388,6 +388,12 @@ impl Scheduler {
         let ok = verdict::is_success(outcome);
         let fail = verdict::is_failure(outcome);
         if !ok && !fail {
+            // The flow resolved without evidence either way (e.g. a timeout on
+            // an unrelated flow). Still release the candidate it was handed
+            // out for instead of blocking it until `in_flight_ttl`.
+            if let Some(sid) = id {
+                ts.clear_in_flight(sid);
+            }
             return DiscoveryEvent::Noted; // Inconclusive
         }
 
@@ -861,6 +867,35 @@ mod tests {
 
         let b = s.assign(&mut ts, &g, t0);
         assert_ne!(b.id.unwrap(), id0);
+    }
+
+    #[test]
+    fn inconclusive_verdict_clears_in_flight_without_waiting_for_ttl() {
+        let (g, s) = (tiny_gen(), sched());
+        let t0 = Instant::now();
+        let mut ts = TargetState::new("t".into(), t0);
+        s.assign(&mut ts, &g, t0);
+        s.record(&mut ts, &g, None, FlowOutcome::DpiReset, t0); // -> Discover
+
+        let a = s.assign(&mut ts, &g, t0).id.unwrap();
+        let b = s.assign(&mut ts, &g, t0).id.unwrap();
+        assert_ne!(a, b);
+        assert_eq!(ts.in_flight.len(), 2);
+
+        assert_eq!(
+            s.record(&mut ts, &g, Some(a), FlowOutcome::Inconclusive, t0),
+            DiscoveryEvent::Noted
+        );
+        assert_eq!(
+            ts.in_flight.iter().map(|f| f.id).collect::<Vec<_>>(),
+            vec![b],
+            "an inconclusive verdict still resolves its in-flight trial"
+        );
+        assert_eq!(
+            s.assign(&mut ts, &g, t0).id,
+            Some(a),
+            "candidate is immediately available instead of waiting out in_flight_ttl"
+        );
     }
 
     #[test]

@@ -1,19 +1,83 @@
 # Bosphorus owns only this dedicated table. Existing nftables tables/rules
 # are left untouched. Load with: sudo nft -f /usr/share/bosphorus/nftables.nft
 # Remove with: sudo nft delete table inet bosphorus
+#
+# Only traffic the engine can classify or mutate is queued:
+#   * TCP TLS ports: SYN-ACK / RST / FIN, outbound TLS handshake records
+#     (ClientHello), inbound handshake records, and short inbound alert or
+#     application-data records. Full-MSS bulk download segments (typically
+#     1280+ bytes) stay out of the queue.
+#   * Outbound UDP TLS ports: padded QUIC long-header connection attempts.
+# Local/loopback traffic, multicast and generated packets carrying the
+# Bosphorus fwmark bypass the queue. Everything else falls through accept.
 table inet bosphorus {
     comment "managed-by-bosphorus"
+
     chain input {
         type filter hook input priority mangle; policy accept;
         iifname "lo" accept
-        meta mark != 0x40000000 tcp sport { 443, 2053, 2083, 2087, 2096, 8443 } queue num 200 bypass
-        meta mark != 0x40000000 udp sport 443 queue num 200 bypass
+        meta mark & 0x40000000 == 0x40000000 accept
+        ip saddr { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } accept
+        ip6 saddr { ::1, fc00::/7, fe80::/10, ff00::/8 } accept
+        tcp sport { 443, 2053, 2083, 2087, 2096, 8443 } jump input_tls
+    }
+
+    chain input_tls {
+        # Connection setup and teardown signals.
+        tcp flags & (syn | ack) == syn | ack queue num 200 bypass
+        tcp flags & (rst | fin) != 0 queue num 200 bypass
+
+        # Inbound TLS handshake records (ServerHello / handshake).
+        tcp doff 5 @th,160,8 == 0x16 queue num 200 bypass
+        tcp doff 6 @th,192,8 == 0x16 queue num 200 bypass
+        tcp doff 7 @th,224,8 == 0x16 queue num 200 bypass
+        tcp doff 8 @th,256,8 == 0x16 queue num 200 bypass
+        tcp doff 9 @th,288,8 == 0x16 queue num 200 bypass
+        tcp doff 10 @th,320,8 == 0x16 queue num 200 bypass
+        tcp doff 11 @th,352,8 == 0x16 queue num 200 bypass
+        tcp doff 12 @th,384,8 == 0x16 queue num 200 bypass
+        tcp doff 13 @th,416,8 == 0x16 queue num 200 bypass
+        tcp doff 14 @th,448,8 == 0x16 queue num 200 bypass
+        tcp doff 15 @th,480,8 == 0x16 queue num 200 bypass
+
+        # Short alert (0x15) / application-data (0x17) records. The 1200-byte
+        # packet-length cap keeps full-MSS download segments out of NFQUEUE.
+        meta length <= 1200 tcp doff 5 @th,160,8 { 0x15, 0x17 } queue num 200 bypass
+        meta length <= 1200 tcp doff 6 @th,192,8 { 0x15, 0x17 } queue num 200 bypass
+        meta length <= 1200 tcp doff 7 @th,224,8 { 0x15, 0x17 } queue num 200 bypass
+        meta length <= 1200 tcp doff 8 @th,256,8 { 0x15, 0x17 } queue num 200 bypass
+        meta length <= 1200 tcp doff 9 @th,288,8 { 0x15, 0x17 } queue num 200 bypass
+        meta length <= 1200 tcp doff 10 @th,320,8 { 0x15, 0x17 } queue num 200 bypass
+        meta length <= 1200 tcp doff 11 @th,352,8 { 0x15, 0x17 } queue num 200 bypass
+        meta length <= 1200 tcp doff 12 @th,384,8 { 0x15, 0x17 } queue num 200 bypass
+        meta length <= 1200 tcp doff 13 @th,416,8 { 0x15, 0x17 } queue num 200 bypass
+        meta length <= 1200 tcp doff 14 @th,448,8 { 0x15, 0x17 } queue num 200 bypass
+        meta length <= 1200 tcp doff 15 @th,480,8 { 0x15, 0x17 } queue num 200 bypass
     }
 
     chain output {
         type filter hook output priority mangle; policy accept;
         oifname "lo" accept
-        meta mark != 0x40000000 tcp dport { 443, 2053, 2083, 2087, 2096, 8443 } queue num 200 bypass
-        meta mark != 0x40000000 udp dport 443 queue num 200 bypass
+        meta mark & 0x40000000 == 0x40000000 accept
+        ip daddr { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } accept
+        ip6 daddr { ::1, fc00::/7, fe80::/10, ff00::/8 } accept
+        tcp dport { 443, 2053, 2083, 2087, 2096, 8443 } tcp flags & ack == ack jump output_tls
+        udp dport { 443, 2053, 2083, 2087, 2096, 8443 } udp length >= 1208 @th,64,8 >= 0x80 queue num 200 bypass
+    }
+
+    chain output_tls {
+        # Outbound TLS handshake records (ClientHello). Pure ACKs and bulk
+        # application data stay out of NFQUEUE.
+        tcp doff 5 @th,160,8 == 0x16 queue num 200 bypass
+        tcp doff 6 @th,192,8 == 0x16 queue num 200 bypass
+        tcp doff 7 @th,224,8 == 0x16 queue num 200 bypass
+        tcp doff 8 @th,256,8 == 0x16 queue num 200 bypass
+        tcp doff 9 @th,288,8 == 0x16 queue num 200 bypass
+        tcp doff 10 @th,320,8 == 0x16 queue num 200 bypass
+        tcp doff 11 @th,352,8 == 0x16 queue num 200 bypass
+        tcp doff 12 @th,384,8 == 0x16 queue num 200 bypass
+        tcp doff 13 @th,416,8 == 0x16 queue num 200 bypass
+        tcp doff 14 @th,448,8 == 0x16 queue num 200 bypass
+        tcp doff 15 @th,480,8 == 0x16 queue num 200 bypass
     }
 }

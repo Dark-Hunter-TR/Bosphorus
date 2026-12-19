@@ -9,7 +9,7 @@ use std::io::ErrorKind;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bosphorus_core::{
     CaptureMeta, Captured, ChecksumWhich, CoreError, PacketSink, PacketSource, RawAddr, SendBatch,
@@ -24,7 +24,9 @@ const NF_INET_POST_ROUTING: u8 = 4;
 
 const ETH_P_IP: u16 = 0x0800;
 const ETH_P_IPV6: u16 = 0x86dd;
-const RECEIVE_RETRY_DELAY: Duration = Duration::from_millis(10);
+const RECEIVE_RETRY_MIN_DELAY: Duration = Duration::from_millis(1);
+const RECEIVE_RETRY_MAX_DELAY: Duration = Duration::from_millis(10);
+const RECEIVE_WARNING_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Configuration for one NFQUEUE session.
 #[derive(Clone, Copy, Debug)]
@@ -122,6 +124,8 @@ impl NfQueuePair {
             NfQueueSource {
                 shared: Arc::clone(&shared),
                 shutdown: Arc::clone(&shutdown),
+                recv_delay: RECEIVE_RETRY_MIN_DELAY,
+                last_recv_warning: None,
             },
             NfQueueSink { shared, shutdown },
         ))
@@ -132,6 +136,8 @@ impl NfQueuePair {
 pub struct NfQueueSource {
     shared: Arc<Mutex<QueueSession>>,
     shutdown: Arc<AtomicBool>,
+    recv_delay: Duration,
+    last_recv_warning: Option<Instant>,
 }
 
 /// Cloneable signal used by a process signal handler to wake the receive loop.
@@ -154,6 +160,37 @@ impl NfQueueSource {
             shutdown: Arc::clone(&self.shutdown),
         }
     }
+
+    /// Back off briefly after an empty or failed receive so the loop neither
+    /// spins nor waits a full 10 ms when packets are actively arriving.
+    fn backoff_recv(&mut self) {
+        let delay = self.recv_delay;
+        self.recv_delay = (delay * 2).min(RECEIVE_RETRY_MAX_DELAY);
+        thread::sleep(delay);
+    }
+
+    fn warn_transient_receive(&mut self, error: &std::io::Error) {
+        let now = Instant::now();
+        if self
+            .last_recv_warning
+            .is_none_or(|last| now.saturating_duration_since(last) >= RECEIVE_WARNING_INTERVAL)
+        {
+            self.last_recv_warning = Some(now);
+            tracing::warn!(
+                target: "bosphorus::nfqueue",
+                error = %error,
+                "transient NFQUEUE receive error; continuing (some packets may have been dropped or bypassed)"
+            );
+        }
+    }
+}
+
+/// Kernel receive failures that report loss rather than an unusable socket.
+fn is_transient_receive_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOBUFS) | Some(libc::ENOMEM)
+    )
 }
 
 impl PacketSource for NfQueueSource {
@@ -176,6 +213,7 @@ impl PacketSource for NfQueueSource {
 
             match session.queue.recv() {
                 Ok(mut message) => {
+                    self.recv_delay = RECEIVE_RETRY_MIN_DELAY;
                     let queue_num = message.get_queue_num();
                     let packet_id = message.get_packet_id();
                     let token = (queue_num, packet_id);
@@ -231,13 +269,21 @@ impl PacketSource for NfQueueSource {
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
                     drop(session);
-                    thread::sleep(RECEIVE_RETRY_DELAY);
+                    self.backoff_recv();
                 }
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if is_transient_receive_error(&error) => {
+                    drop(session);
+                    self.warn_transient_receive(&error);
+                    self.backoff_recv();
+                }
                 Err(error) => {
-                    session.poisoned = true;
+                    // Receive errors are not verdict failures: no packet was
+                    // handed to the engine and no verdict is ambiguous. Leave
+                    // the session healthy so shutdown can still drain/unbind.
+                    drop(session);
                     return Err(CoreError::Source(format!(
-                        "NFQUEUE receive failed; queue session stopped: {error}"
+                        "NFQUEUE receive failed: {error}"
                     )));
                 }
             }
@@ -260,6 +306,7 @@ impl PacketSource for NfQueueSource {
         // Queue::recv may have already pulled several netlink messages into
         // its private buffer. Drain those too before unbinding, otherwise
         // packets not yet handed to the engine would have no explicit verdict.
+        let mut drain_error = None;
         loop {
             match session.queue.recv() {
                 Ok(mut message) => {
@@ -273,11 +320,14 @@ impl PacketSource for NfQueueSource {
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if is_transient_receive_error(&error) => continue,
                 Err(error) => {
-                    session.poisoned = true;
-                    return Err(CoreError::Source(format!(
+                    // Still release pending packets and unbind below; report
+                    // the incomplete drain after cleanup.
+                    drain_error = Some(CoreError::Source(format!(
                         "failed to drain NFQUEUE during shutdown: {error}"
                     )));
+                    break;
                 }
             }
         }
@@ -308,7 +358,10 @@ impl PacketSource for NfQueueSource {
             session.bound = false;
         }
 
-        Ok(())
+        match drain_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
@@ -511,5 +564,18 @@ mod tests {
     fn unknown_hooks_and_non_ip_protocols_are_rejected() {
         assert!(capture_meta_from_fields(200, 7, ETH_P_IP, 255).is_none());
         assert!(capture_meta_from_fields(200, 7, 0x0806, NF_INET_PRE_ROUTING).is_none());
+    }
+
+    #[test]
+    fn overflow_and_memory_receive_errors_are_transient() {
+        assert!(is_transient_receive_error(
+            &std::io::Error::from_raw_os_error(libc::ENOBUFS)
+        ));
+        assert!(is_transient_receive_error(
+            &std::io::Error::from_raw_os_error(libc::ENOMEM)
+        ));
+        assert!(!is_transient_receive_error(
+            &std::io::Error::from_raw_os_error(libc::EINVAL)
+        ));
     }
 }

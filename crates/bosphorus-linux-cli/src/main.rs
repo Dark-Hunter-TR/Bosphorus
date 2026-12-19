@@ -25,8 +25,9 @@ fn usage() {
     eprintln!("  bosphorus --version");
     eprintln!("  sudo bosphorus run [--queue N] [--profile-dir DIR]");
     eprintln!();
-    eprintln!("The run command expects host-local nftables input/output rules to queue");
-    eprintln!("TCP TLS and UDP/443 traffic to the selected NFQUEUE number.");
+    eprintln!("The run command expects the bundled host-local nftables rules to queue");
+    eprintln!("TLS handshake/teardown traffic and outbound QUIC attempts to the selected");
+    eprintln!("NFQUEUE number.");
 }
 
 fn main() -> Result<()> {
@@ -101,8 +102,21 @@ fn main() -> Result<()> {
     let shutdown_result = source.shutdown();
     TICK_STOP.store(true, std::sync::atomic::Ordering::Release);
     let _ = ticker.join();
+    let stats = match result {
+        Ok(stats) => stats,
+        Err(error) => {
+            if let Err(shutdown_error) = shutdown_result {
+                tracing::warn!(
+                    error = %shutdown_error,
+                    "failed to cleanly shut down NFQUEUE after engine error"
+                );
+            }
+            return Err(
+                anyhow::Error::new(error).context("Linux packet engine stopped with an error")
+            );
+        }
+    };
     shutdown_result.context("shutting down NFQUEUE")?;
-    let stats = result.context("Linux packet engine stopped with an error")?;
     tracing::info!(
         packets = stats.packets,
         injected = stats.injected,

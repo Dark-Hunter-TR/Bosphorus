@@ -12,3 +12,4 @@ publish = false
 bosphorus-core = { path = "../bosphorus-core" }
 nfq = "=0.2.6"
 libc = "0.2"
+tracing = "0.1"
