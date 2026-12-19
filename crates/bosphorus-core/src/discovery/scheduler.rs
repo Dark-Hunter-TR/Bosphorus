@@ -1242,10 +1242,16 @@ mod tests {
         assert!(ts.tried.contains(&first));
 
         let fallback = s.assign(&mut ts, &g, t);
-        assert_ne!(fallback.id, Some(first), "fallback must not reuse the failed active strategy");
-        assert!(fallback.id.is_some(), "an untried alternative is available immediately");
+        assert_ne!(
+            fallback.id,
+            Some(first),
+            "fallback must not reuse the failed active strategy"
+        );
+        assert!(
+            fallback.id.is_some(),
+            "an untried alternative is available immediately"
+        );
     }
-
 
     // ---- consecutive-success is per-candidate, not per-target ---------------
 
