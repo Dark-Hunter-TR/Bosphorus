@@ -701,7 +701,10 @@ mod tests {
             }
         }
         assert_eq!(ts.phase, NetPhase::Discover);
-        assert!(ts.tried.is_empty(), "demote clears tried for a fresh sweep");
+        assert!(
+            ts.tried.contains(&id1),
+            "demotion keeps the failed active strategy excluded from the next sweep"
+        );
     }
 
     #[test]
@@ -1059,7 +1062,10 @@ mod tests {
             ts.scores.is_empty(),
             "demote wipes the score map for a fresh sweep"
         );
-        assert!(ts.tried.is_empty());
+        assert!(
+            ts.tried.contains(&a0.id.unwrap()),
+            "demotion keeps the failed active strategy excluded"
+        );
     }
 
     #[test]
@@ -1218,7 +1224,10 @@ mod tests {
         }
         assert!(matches!(last, DiscoveryEvent::Demoted { .. }));
         assert_eq!(ts.phase, NetPhase::Discover);
-        assert!(ts.tried.is_empty(), "demote clears the sweep");
+        assert!(
+            ts.tried.contains(&seed),
+            "demotion keeps the failed seeded strategy excluded"
+        );
     }
 
     #[test]
