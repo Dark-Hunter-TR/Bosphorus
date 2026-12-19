@@ -50,6 +50,35 @@ pub fn format_age(unix: u64, now: u64) -> String {
     }
 }
 
+/// Mask a public IP for display/log export: keep a short, non-identifying
+/// prefix (first two IPv4 octets or first two IPv6 groups), hide the rest.
+pub fn mask_ip_str(ip: &str) -> String {
+    match ip.trim().parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => {
+            let o = v4.octets();
+            format!("{}.{}.x.x", o[0], o[1])
+        }
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}::x", s[0], s[1])
+        }
+        Err(_) => "hidden".to_string(),
+    }
+}
+
+/// Replace every known public IP occurrence in `text` with its masked form.
+pub fn mask_public_ips_in_text(text: &str, ips: &[String]) -> String {
+    let mut out = text.to_string();
+    let mut sorted: Vec<&String> = ips.iter().filter(|ip| !ip.trim().is_empty()).collect();
+    sorted.sort_by_key(|ip| std::cmp::Reverse(ip.len()));
+    for ip in sorted {
+        if out.contains(ip.as_str()) {
+            out = out.replace(ip.as_str(), &mask_ip_str(ip));
+        }
+    }
+    out
+}
+
 /// FNV-1a host redaction matching `bosphorus-core`'s tracing field.
 pub fn redacted_host(target: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -70,5 +99,18 @@ mod tests {
         assert_eq!(format_unix_utc(1_700_000_000), "2023-11-14 22:13:20Z");
         assert_eq!(format_age(100, 130), "30s ago");
         assert_eq!(format_age(100, 100 + 125), "2m ago");
+    }
+
+    #[test]
+    fn masks_public_ipv4_and_ipv6() {
+        assert_eq!(mask_ip_str("78.188.169.211"), "78.188.x.x");
+        assert_eq!(mask_ip_str("203.0.113.7"), "203.0.x.x");
+        assert_eq!(mask_ip_str("2001:db8:1234::1"), "2001:db8::x");
+        assert_eq!(mask_ip_str("not-an-ip"), "hidden");
+        let masked = mask_public_ips_in_text(
+            "lookup ip=203.0.113.7 from 203.0.113.7",
+            &["203.0.113.7".to_string()],
+        );
+        assert_eq!(masked, "lookup ip=203.0.x.x from 203.0.x.x");
     }
 }

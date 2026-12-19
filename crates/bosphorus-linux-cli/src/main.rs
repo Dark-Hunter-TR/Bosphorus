@@ -42,7 +42,7 @@ fn usage() {
     eprintln!("bosphorus {VERSION} (Linux)");
     eprintln!("Usage:");
     eprintln!("  bosphorus --version");
-    eprintln!("  bosphorus tui [--ascii] [--plain] [--profile-dir DIR]");
+    eprintln!("  bosphorus tui [--ascii] [--plain] [--mask-public-ip] [--profile-dir DIR]");
     eprintln!("  sudo bosphorus run [--queue N] [--isp-lookup auto|off] [--profile-dir DIR]");
     eprintln!("  sudo bosphorus run --service   (systemd service mode)");
     eprintln!();
@@ -56,6 +56,8 @@ fn run_tui(args: &[String]) -> Result<()> {
         args.iter().any(|a| a == "--ascii") || std::env::var_os("BOSPHORUS_ASCII").is_some();
     let plain =
         args.iter().any(|a| a == "--plain") || std::env::var_os("BOSPHORUS_PLAIN").is_some();
+    let mask_cli = args.iter().any(|a| a == "--mask-public-ip").then_some(true);
+    let mask_public_ip = paths::resolve_mask_public_ip(mask_cli, &paths::user_data_dir());
     let profile_dir = args
         .iter()
         .position(|a| a == "--profile-dir")
@@ -64,6 +66,7 @@ fn run_tui(args: &[String]) -> Result<()> {
     let opts = TuiOptions {
         ascii,
         plain,
+        mask_public_ip,
         profile_dir_override: profile_dir,
         service_installed: service_installed(),
         elevated: is_root(),

@@ -97,6 +97,10 @@ pub struct Settings {
     /// external ISP display-label lookup.
     #[serde(default)]
     pub isp_lookup: Option<bool>,
+    /// Mask the detected public IP in the TUI overview, logs panel and
+    /// plain-text output.
+    #[serde(default)]
+    pub mask_public_ip: Option<bool>,
 }
 
 pub fn settings_path(data_root: &Path) -> PathBuf {
@@ -132,6 +136,22 @@ pub fn resolve_isp_lookup(cli: Option<bool>, data_root: &Path) -> bool {
         return v;
     }
     load_settings(data_root).isp_lookup.unwrap_or(true)
+}
+
+/// Resolve public-IP masking: explicit CLI flag > `BOSPHORUS_MASK_PUBLIC_IP`
+/// env > `settings.json` > off.
+pub fn resolve_mask_public_ip(cli: Option<bool>, data_root: &Path) -> bool {
+    if let Some(v) = cli {
+        return v;
+    }
+    if let Some(v) = std::env::var("BOSPHORUS_MASK_PUBLIC_IP")
+        .ok()
+        .as_deref()
+        .and_then(parse_isp_lookup_arg)
+    {
+        return v;
+    }
+    load_settings(data_root).mask_public_ip.unwrap_or(false)
 }
 
 #[cfg(test)]

@@ -83,3 +83,11 @@ The TUI uses ratatui/crossterm with keyboard navigation, optional mouse
 support, `--ascii` / `BOSPHORUS_ASCII=1` for ASCII borders, and a plain-text
 menu/fallback path (`--plain`, `BOSPHORUS_PLAIN=1`, non-TTY stdout or
 `TERM=dumb`).
+
+## Masking the public IP
+
+`bosphorus tui --mask-public-ip` (also `BOSPHORUS_MASK_PUBLIC_IP=1` or
+`"mask_public_ip": true` in the same `settings.json`) masks the detected
+public IP in the ISP overview, the log panel and plain-text output, for example
+`78.188.169.211` becomes `78.188.x.x` (IPv6 keeps only the first two groups).
+Known public IP values are also replaced wherever they appear in log lines.

@@ -13,6 +13,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         args.iter().any(|a| a == "--ascii") || std::env::var_os("BOSPHORUS_ASCII").is_some();
     let plain =
         args.iter().any(|a| a == "--plain") || std::env::var_os("BOSPHORUS_PLAIN").is_some();
+    let mask_cli = args.iter().any(|a| a == "--mask-public-ip").then_some(true);
+    let mask_public_ip = bosphorus_ui::paths::resolve_mask_public_ip(
+        mask_cli,
+        &bosphorus_ui::paths::user_data_dir(),
+    );
     let profile_dir = args
         .iter()
         .position(|a| a == "--profile-dir")
@@ -26,6 +31,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         if ascii {
             reexec.push("--ascii".to_string());
         }
+        if mask_public_ip {
+            reexec.push("--mask-public-ip".to_string());
+        }
         if let Some(dir) = &profile_dir {
             reexec.push("--profile-dir".to_string());
             reexec.push(dir.to_string_lossy().into_owned());
@@ -38,6 +46,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let opts = TuiOptions {
         ascii,
         plain,
+        mask_public_ip,
         profile_dir_override: profile_dir,
         service_installed,
         elevated,

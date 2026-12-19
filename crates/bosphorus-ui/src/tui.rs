@@ -30,7 +30,7 @@ use ratatui::{Frame, Terminal};
 use crate::ipc::{self, IpcError};
 use crate::paths::stores_with_override;
 use crate::profiles::scan_stores;
-use crate::util::{format_unix_utc, now_unix};
+use crate::util::{format_unix_utc, mask_ip_str, mask_public_ips_in_text, now_unix};
 use crate::view::{
     build_view, store_access_lines, ConnectionState, ConnectionView, IspView, LiveSource, SiteView,
     ViewData,
@@ -48,6 +48,7 @@ pub type ElevationFn = Arc<dyn Fn() -> bool + Send + Sync>;
 pub struct TuiOptions {
     pub ascii: bool,
     pub plain: bool,
+    pub mask_public_ip: bool,
     pub profile_dir_override: Option<PathBuf>,
     pub service_installed: bool,
     pub elevated: bool,
@@ -59,6 +60,7 @@ impl Default for TuiOptions {
         Self {
             ascii: std::env::var_os("BOSPHORUS_ASCII").is_some(),
             plain: std::env::var_os("BOSPHORUS_PLAIN").is_some(),
+            mask_public_ip: false,
             profile_dir_override: None,
             service_installed: false,
             elevated: false,
@@ -1125,7 +1127,7 @@ impl App {
             .split(area);
         self.draw_info(frame, chunks[0], isp, view);
         self.draw_sites(frame, chunks[1], isp, view);
-        self.draw_logs(frame, chunks[2], isp, conn, logs);
+        self.draw_logs(frame, chunks[2], isp, conn, logs, view);
     }
 
     fn draw_info(&self, frame: &mut Frame, area: Rect, isp: &IspView, view: &ViewData) {
@@ -1153,7 +1155,12 @@ impl App {
             meta_bits.push(format!("ASN: {asn}"));
         }
         if let Some(ip) = &isp.public_ip {
-            meta_bits.push(format!("public IP: {ip}"));
+            let shown = if self.opts.mask_public_ip {
+                mask_ip_str(ip)
+            } else {
+                ip.clone()
+            };
+            meta_bits.push(format!("public IP: {shown}"));
         }
         if isp.detected_at_unix > 0 {
             meta_bits.push(format!(
@@ -1403,6 +1410,7 @@ impl App {
         isp: &IspView,
         conn: &ConnectionView,
         logs: &[String],
+        view: &ViewData,
     ) {
         let focused = self.focus == Focus::Logs && !self.help;
         let sites = flatten_sites(isp);
@@ -1460,21 +1468,30 @@ impl App {
         let end = logs.len().saturating_sub(self.log_scroll);
         let start = end.saturating_sub(rows);
         let width = inner.width as usize;
+        let public_ips = if self.opts.mask_public_ip {
+            view.isps
+                .iter()
+                .filter_map(|i| i.public_ip.clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let lines: Vec<Line> = logs[start..end]
             .iter()
             .map(|line| {
-                let lower = line.to_ascii_lowercase();
+                let display = mask_public_ips_in_text(line, &public_ips);
+                let lower = display.to_ascii_lowercase();
                 let color = if lower.contains("error") || lower.contains("exhausted") {
                     DARK.red
                 } else if lower.contains("warn") || lower.contains("demoted") {
                     DARK.amber
-                } else if line.contains("promoted") || line.contains("applied") {
+                } else if display.contains("promoted") || display.contains("applied") {
                     DARK.green
                 } else {
                     DARK.text
                 };
                 Line::from(Span::styled(
-                    truncate(line, width),
+                    truncate(&display, width),
                     Style::default().fg(color).bg(DARK.panel),
                 ))
             })
@@ -1701,6 +1718,7 @@ fn plain_text(
     conn: &ConnectionView,
     logs: &[String],
     selected: Option<usize>,
+    mask_public_ip: bool,
 ) -> String {
     let mut out = String::new();
     out.push_str(&format!(
@@ -1759,7 +1777,12 @@ fn plain_text(
             out.push_str(&format!("ASN: {asn}\n"));
         }
         if let Some(ip) = &isp.public_ip {
-            out.push_str(&format!("Public IP: {ip}\n"));
+            let shown = if mask_public_ip {
+                mask_ip_str(ip)
+            } else {
+                ip.clone()
+            };
+            out.push_str(&format!("Public IP: {shown}\n"));
         }
         out.push_str("Profile files:\n");
         for net in &isp.networks {
@@ -1793,8 +1816,17 @@ fn plain_text(
         }
         if !logs.is_empty() {
             out.push_str("\nLogs:\n");
+            let public_ips = if mask_public_ip {
+                view.isps
+                    .iter()
+                    .filter_map(|i| i.public_ip.clone())
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
             for line in logs {
-                out.push_str(&format!("  {line}\n"));
+                let display = mask_public_ips_in_text(line, &public_ips);
+                out.push_str(&format!("  {display}\n"));
             }
         }
     }
@@ -1815,7 +1847,13 @@ fn run_plain(opts: TuiOptions) -> anyhow::Result<()> {
     if !interactive {
         println!(
             "{}",
-            plain_text(&view, &conn, &logs, (!view.isps.is_empty()).then_some(0))
+            plain_text(
+                &view,
+                &conn,
+                &logs,
+                (!view.isps.is_empty()).then_some(0),
+                opts.mask_public_ip,
+            )
         );
         shared.stop.store(true, Ordering::SeqCst);
         drop(worker);
@@ -1828,7 +1866,10 @@ fn run_plain(opts: TuiOptions) -> anyhow::Result<()> {
             conn = st.connection.clone();
             logs = st.logs.clone();
         }
-        print!("\x1b[2J\x1b[H{}", plain_text(&view, &conn, &logs, None));
+        print!(
+            "\x1b[2J\x1b[H{}",
+            plain_text(&view, &conn, &logs, None, opts.mask_public_ip)
+        );
         print!("\nSelect ISP number for detail (q to quit): ");
         let _ = io::stdout().flush();
         let mut line = String::new();
@@ -1856,7 +1897,7 @@ fn run_plain(opts: TuiOptions) -> anyhow::Result<()> {
                 }
                 print!(
                     "\x1b[2J\x1b[H{}",
-                    plain_text(&view, &conn, &logs, Some(idx))
+                    plain_text(&view, &conn, &logs, Some(idx), opts.mask_public_ip)
                 );
                 print!("\nPress Enter to continue...");
                 let _ = io::stdout().flush();
@@ -2052,7 +2093,7 @@ mod tests {
     fn plain_text_has_friendly_empty_state() {
         let view = ViewData::default();
         let conn = ConnectionView::default();
-        let text = plain_text(&view, &conn, &[], None);
+        let text = plain_text(&view, &conn, &[], None, false);
         assert!(text.contains("No ISP profiles found"));
         assert!(text.contains("No sites learned yet"));
         assert!(!text.contains('┌'));
@@ -2133,6 +2174,16 @@ mod tests {
         logs: &[String],
         ascii: bool,
     ) -> String {
+        render_to_text_masked(view, conn, logs, ascii, false)
+    }
+
+    fn render_to_text_masked(
+        view: &ViewData,
+        conn: &ConnectionView,
+        logs: &[String],
+        ascii: bool,
+        mask_public_ip: bool,
+    ) -> String {
         let shared = Arc::new(Shared::new(false, true));
         {
             let mut st = shared.state.lock().unwrap();
@@ -2145,6 +2196,7 @@ mod tests {
             TuiOptions {
                 ascii,
                 plain: false,
+                mask_public_ip,
                 profile_dir_override: None,
                 service_installed: false,
                 elevated: true,
@@ -2190,6 +2242,7 @@ mod tests {
         assert!(text.contains("fake(ttl=5)"), "{text}");
         assert!(text.contains("seed: sibling"), "{text}");
         assert!(text.contains("applied"), "{text}");
+        assert!(text.contains("203.0.113.7"), "{text}");
 
         let ascii = render_to_text(&view, &conn, &logs, true);
         assert!(
@@ -2200,6 +2253,26 @@ mod tests {
             !ascii.contains('╭'),
             "ASCII mode must not emit rounded box glyphs"
         );
+    }
+
+    #[test]
+    fn mask_option_hides_public_ip_in_overview_logs_and_plain_output() {
+        let view = sample_view();
+        let conn = ConnectionView {
+            state: ConnectionState::Live(LiveSource::Service),
+            service_installed: true,
+            elevated: true,
+            notice: None,
+        };
+        let logs = vec!["[live] lookup public_ip=203.0.113.7".to_string()];
+        let masked = render_to_text_masked(&view, &conn, &logs, true, true);
+        assert!(masked.contains("203.0.x.x"), "{masked}");
+        assert!(!masked.contains("203.0.113.7"), "{masked}");
+        let plain = plain_text(&view, &conn, &logs, Some(0), true);
+        assert!(plain.contains("203.0.x.x"), "{plain}");
+        assert!(!plain.contains("203.0.113.7"), "{plain}");
+        let plain_unmasked = plain_text(&view, &conn, &logs, Some(0), false);
+        assert!(plain_unmasked.contains("203.0.113.7"));
     }
 
     #[test]

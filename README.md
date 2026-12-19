@@ -528,15 +528,16 @@ software, not a production-ready replacement for the Windows runtime. See
 bosphorus <command> [options]
 ```
 
-**`tui [--ascii] [--plain] [--profile-dir DIR]`**
+**`tui [--ascii] [--plain] [--mask-public-ip] [--profile-dir DIR]`**
 *No elevation needed to start.* Opens the modern terminal UI: detected ISPs
 and network profiles, per-site strategy/learning/verification/status details,
 profile file paths and a live log panel. Service live data requires elevation
 for the service IPC connection; if elevation is declined or no service/engine
 is running, the TUI still starts with the accessible profile stores and shows
 what is unavailable. `--ascii` uses ASCII borders; `--plain` uses the
-plain-text fallback (also selected for non-TTY output and `TERM=dumb`). The
-TUI and the display-label lookup are documented in
+plain-text fallback (also selected for non-TTY output and `TERM=dumb`);
+`--mask-public-ip` masks the detected public IP in the overview, log panel
+and plain-text output. The TUI and the display-label lookup are documented in
 [docs/isp-lookup.md](docs/isp-lookup.md).
 
 **`--engine [--secs N] [--strategy S] [--enable-overlap] [--quic P] [--dns auto|off] [--isp-lookup auto|off] [--profile-dir DIR] [--isp NAME]`**

@@ -59,7 +59,7 @@ pub(crate) fn usage() {
     eprintln!("    bosphorus --passthru [--secs N]");
     eprintln!("    bosphorus --check-filters");
     eprintln!("    bosphorus --engine [--secs N] [--strategy S] [--enable-overlap] [--quic P] [--dns auto|off] [--isp-lookup auto|off] [--profile-dir DIR] [--isp NAME]");
-    eprintln!("    bosphorus tui [--ascii] [--plain] [--profile-dir DIR]");
+    eprintln!("    bosphorus tui [--ascii] [--plain] [--mask-public-ip] [--profile-dir DIR]");
     eprintln!("    bosphorus --discovery-demo       no-elevation proof of the discovery loop");
     eprintln!("    bosphorus --mem-bench [N]        no-elevation RAM footprint probe (N synthetic targets)");
     eprintln!("    bosphorus --observe [--secs N]   analysis: log ALL TCP+UDP (no mutation)");
