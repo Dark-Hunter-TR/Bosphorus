@@ -1,0 +1,61 @@
+name: Linux verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-build-test:
+    name: Full Linux build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Test Linux-buildable crates and shared UI
+        run: |
+          cargo test \
+            -p bosphorus-core \
+            -p bosphorus-linux \
+            -p bosphorus-ui \
+            -p bosphorus-linux-cli \
+            --features bosphorus-linux-cli/linux-runtime \
+            --locked
+
+      - name: Clippy
+        run: |
+          cargo clippy \
+            -p bosphorus-core \
+            -p bosphorus-linux \
+            -p bosphorus-ui \
+            -p bosphorus-linux-cli \
+            --features bosphorus-linux-cli/linux-runtime \
+            --all-targets --locked -- -D warnings
+
+      - name: Build Linux release binary
+        run: |
+          cargo build -p bosphorus-linux-cli \
+            --features linux-runtime --release --locked
+
+      - name: Headless smoke checks
+        run: |
+          ./target/release/bosphorus --version
+          XDG_STATE_HOME="$RUNNER_TEMP/state" \
+            BOSPHORUS_PLAIN=1 \
+            ./target/release/bosphorus tui --plain --mask-public-ip | tee "$RUNNER_TEMP/tui.txt"
+          grep -q "BOSPHORUS" "$RUNNER_TEMP/tui.txt"
+          test -x ./target/release/bosphorus
