@@ -338,7 +338,14 @@ impl Engine {
                 retx,
                 injector_hops,
             };
-            log_outcome(&key, name.as_deref(), outcome, "packet", timing.latency, timing.retx);
+            log_outcome(
+                &key,
+                name.as_deref(),
+                outcome,
+                "packet",
+                timing.latency,
+                timing.retx,
+            );
             note_if_censored(&session.censored, &key, outcome, now);
             self.feed_discovery(
                 &session.discovery,
@@ -699,7 +706,14 @@ impl Engine {
             tracing::debug!(target: "bosphorus::conntrack", swept, "swept idle flows");
         }
         for rf in self.flows.resolve_timeouts(&self.cfg.conntrack, now) {
-            log_outcome(&rf.key, rf.server_name.as_deref(), rf.outcome, "timeout", rf.latency, rf.retx);
+            log_outcome(
+                &rf.key,
+                rf.server_name.as_deref(),
+                rf.outcome,
+                "timeout",
+                rf.latency,
+                rf.retx,
+            );
             // A timeout-resolved flow never carries a blocking packet to
             // fingerprint (DpiReset/LateReset only ever fire on the live
             // packet path above).
