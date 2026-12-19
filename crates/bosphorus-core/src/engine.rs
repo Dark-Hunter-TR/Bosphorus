@@ -387,6 +387,16 @@ impl Engine {
     pub fn grid_len(&self) -> usize {
         self.session.load().discovery.grid_len()
     }
+
+    /// Debug/test-only permission to force one subdomain's inherited trial to
+    /// fail, exercising the live fallback path without a test-only release knob.
+    #[cfg(debug_assertions)]
+    pub fn force_inheritance_failure_for(&self, host: Option<String>) {
+        self.session
+            .load()
+            .discovery
+            .force_inheritance_failure(host);
+    }
     /// True when running auto-discovery (no `--strategy` override).
     pub fn is_discovery(&self) -> bool {
         self.forced.is_none()
@@ -1207,6 +1217,12 @@ impl Engine {
                 "warn",
                 format!(
                     "inherited strategy from {parent} failed; falling back to independent discovery"
+                ),
+            ),
+            DiscoveryEvent::InheritanceRecheckFailed { parent } => (
+                "warn",
+                format!(
+                    "new strategy from {parent} failed verification on this subdomain; keeping current working strategy"
                 ),
             ),
             DiscoveryEvent::Exhausted { tried } => (

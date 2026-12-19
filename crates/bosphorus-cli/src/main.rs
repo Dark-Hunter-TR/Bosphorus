@@ -60,6 +60,8 @@ pub(crate) fn usage() {
     eprintln!("    bosphorus --check-filters");
     eprintln!("    bosphorus --engine [--secs N] [--strategy S] [--enable-overlap] [--quic P] [--dns auto|off] [--isp-lookup auto|off] [--profile-dir DIR] [--isp NAME]");
     eprintln!("    bosphorus tui [--ascii] [--plain] [--mask-public-ip] [--profile-dir DIR]");
+    #[cfg(debug_assertions)]
+    eprintln!("    bosphorus --engine ... [--test-fail-inheritance HOST]   (debug builds only)");
     eprintln!("    bosphorus --discovery-demo       no-elevation proof of the discovery loop");
     eprintln!("    bosphorus --mem-bench [N]        no-elevation RAM footprint probe (N synthetic targets)");
     eprintln!("    bosphorus --observe [--secs N]   analysis: log ALL TCP+UDP (no mutation)");
@@ -236,6 +238,19 @@ fn main() -> anyhow::Result<()> {
     let quic = parse_quic(&args)?;
     let dns = parse_dns(&args)?;
     let isp_lookup = parse_isp_lookup(&args)?;
+    #[cfg(debug_assertions)]
+    let force_inheritance_failure = if args.iter().any(|a| a == "--test-fail-inheritance") {
+        let host = value_after(&args, "--test-fail-inheritance").ok_or_else(|| {
+            anyhow::anyhow!("--test-fail-inheritance requires a host name (debug builds only)")
+        })?;
+        Some(host.to_ascii_lowercase())
+    } else {
+        None
+    };
+    #[cfg(not(debug_assertions))]
+    if args.iter().any(|a| a == "--test-fail-inheritance") {
+        anyhow::bail!("--test-fail-inheritance is only available in debug/test builds");
+    }
 
     match args.first().map(String::as_str) {
         Some("service") => service::dispatch(&args),
@@ -262,6 +277,8 @@ fn main() -> anyhow::Result<()> {
                 quic,
                 dns,
                 isp_lookup,
+                #[cfg(debug_assertions)]
+                force_inheritance_failure: force_inheritance_failure.clone(),
             };
             match value_after(&args, "--strategy") {
                 None => finish(engine_cmd::run_engine(opts(None))),

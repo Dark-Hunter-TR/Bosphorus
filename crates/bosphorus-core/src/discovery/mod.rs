@@ -21,7 +21,9 @@ use crate::conntrack::FlowOutcome;
 use crate::profile::persist::{
     PersistedRuleOut, PersistedScore, PersistedTarget, ProfileFile, ProvenanceFile,
 };
-use crate::profile::{IpFamily, IspPool, NetPhase, ScoredStrategy, StrategyQuality, TargetState};
+use crate::profile::{
+    IpFamily, IspPool, NetPhase, ScoredStrategy, StrategyQuality, TargetState, TrialKind,
+};
 use crate::strategy::{DefaultGenerator, Strategy, StrategyId};
 
 /// Suffix appended to an IPv6 target's storage key. IPv4 keys stay bare so
@@ -66,6 +68,10 @@ pub struct Discovery {
     /// Cross-network ISP seed pool (feature C). `None` unless the CLI was given
     /// `--isp <name>`. Write-once at startup; read (lock-free) on every `assign`.
     isp_pool: OnceLock<Arc<IspPool>>,
+    /// Debug/test-only: force the next inherited trial for this host to fail,
+    /// so the fallback path can be exercised against a live network.
+    #[cfg(debug_assertions)]
+    forced_inheritance_failure: Mutex<Option<String>>,
 }
 
 impl Discovery {
@@ -77,6 +83,8 @@ impl Discovery {
             },
             targets: Mutex::new(HashMap::new()),
             isp_pool: OnceLock::new(),
+            #[cfg(debug_assertions)]
+            forced_inheritance_failure: Mutex::new(None),
         }
     }
 
@@ -90,7 +98,14 @@ impl Discovery {
             scheduler: Scheduler { tuning },
             targets: Mutex::new(HashMap::new()),
             isp_pool: OnceLock::new(),
+            #[cfg(debug_assertions)]
+            forced_inheritance_failure: Mutex::new(None),
         }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn force_inheritance_failure(&self, host: Option<String>) {
+        *self.forced_inheritance_failure.lock() = host.map(|h| h.to_ascii_lowercase());
     }
 
     /// Attach the cross-network ISP seed pool. Idempotent: a second call is a
@@ -368,11 +383,47 @@ impl Discovery {
             }
         }
 
+        let target_family = key_family(target).1;
+        // A working subdomain that inherited an older parent strategy gets a
+        // non-destructive verification trial of the parent's new strategy:
+        // the old active strategy stays in place as the fallback if it fails.
+        let recheck_plan: Option<(StrategyId, String)> = map.get(target).and_then(|ts| {
+            if ts.phase != NetPhase::Active {
+                return None;
+            }
+            let crate::profile::LearnedVia::Inherited { parent } = ts.learned_via.as_ref()? else {
+                return None;
+            };
+            let old_id = ts.active?;
+            let rejected = ts.recheck_rejected;
+            let parent_key = target_key(parent, target_family);
+            let new_id = map
+                .get(&parent_key)
+                .filter(|p| p.phase == NetPhase::Active)
+                .and_then(|p| p.active)
+                .filter(|id| *id != old_id && rejected != Some(*id))?;
+            Some((new_id, parent.clone()))
+        });
+
         let ts = map
             .entry(target.to_owned())
             .or_insert_with(|| TargetState::new(target.to_owned(), now));
         if ts.server_initial_ttl.is_none() {
             ts.server_initial_ttl = server_initial_ttl;
+        }
+        if let Some((new_id, parent)) = recheck_plan {
+            if let Some(strategy) = self.generator.get_by_id(new_id).cloned() {
+                ts.recheck_candidate = Some((new_id, parent));
+                ts.last_assigned_at = Some(now);
+                return Assignment {
+                    id: Some(new_id),
+                    strategy: Some(strategy),
+                    kind: TrialKind::Explore,
+                    event: None,
+                    seed_tier: Some(SeedTier::ParentInherited),
+                    discovered_ttl: ts.injector_hops,
+                };
+            }
         }
         let a = self
             .scheduler
@@ -442,12 +493,77 @@ impl Discovery {
         &self,
         target: &str,
         id: Option<StrategyId>,
-        outcome: FlowOutcome,
+        #[cfg_attr(not(debug_assertions), allow(unused_mut))] mut outcome: FlowOutcome,
         timing: VerdictTiming,
     ) -> Option<(DiscoveryEvent, NetPhase)> {
         let now = Instant::now();
         let mut map = self.targets.lock();
         let ts = map.get_mut(target)?;
+
+        // Debug/test-only forced failure of the next inherited trial.
+        #[cfg(debug_assertions)]
+        {
+            let mut forced = self.forced_inheritance_failure.lock();
+            if let Some(host) = forced.as_deref() {
+                let (hostname, _) = key_family(target);
+                if host.eq_ignore_ascii_case(hostname)
+                    && ts
+                        .inherited_from
+                        .as_ref()
+                        .is_some_and(|(sid, _)| id == Some(*sid))
+                {
+                    outcome = FlowOutcome::DpiReset;
+                    *forced = None;
+                }
+            }
+        }
+
+        // Non-destructive re-verification of a re-learned parent strategy on a
+        // subdomain that is already Active with its old inherited strategy.
+        let recheck = if ts.phase == NetPhase::Active {
+            ts.recheck_candidate
+                .clone()
+                .filter(|(sid, _)| id == Some(*sid) && ts.active != Some(*sid))
+        } else {
+            None
+        };
+        if let Some((sid, parent)) = recheck {
+            if verdict::is_success(outcome) {
+                let _ = self
+                    .scheduler
+                    .record_timed(ts, &self.generator, id, outcome, timing, now);
+                ts.active = Some(sid);
+                ts.learned_via = Some(crate::profile::LearnedVia::Inherited { parent });
+                ts.recheck_candidate = None;
+                ts.recheck_rejected = None;
+                ts.inheritance_failed = false;
+                ts.compact();
+                let strategy = ts
+                    .scores
+                    .get(&sid)
+                    .map(|s| s.strategy.describe())
+                    .unwrap_or_default();
+                return Some((
+                    DiscoveryEvent::Promoted {
+                        strategy,
+                        after: 1,
+                        via_seed: Some(SeedTier::ParentInherited),
+                    },
+                    ts.phase,
+                ));
+            } else if verdict::is_failure(outcome) {
+                ts.recheck_candidate = None;
+                ts.recheck_rejected = Some(sid);
+                ts.last_failure_unix = unix_now();
+                return Some((
+                    DiscoveryEvent::InheritanceRecheckFailed { parent },
+                    ts.phase,
+                ));
+            } else {
+                return Some((DiscoveryEvent::Noted, ts.phase));
+            }
+        }
+
         let inherited_candidate = ts.inherited_from.clone();
         let mut ev = self
             .scheduler
@@ -1385,6 +1501,140 @@ mod tests {
         let p = summary.iter().find(|t| t.key == parent).unwrap();
         assert!(p.active.is_some());
         assert_eq!(p.phase, NetPhase::Active);
+    }
+
+    #[test]
+    fn parent_relearning_verifies_new_strategy_without_overwriting_working_subdomain() {
+        use crate::profile::ScoredStrategy;
+        use crate::strategy::DefaultGenerator;
+        let g = DefaultGenerator::new(&EvasionConfig::default());
+        let (id0, id1) = (g.all()[0].id(), g.all()[1].id());
+        let disc = Discovery::new(&EvasionConfig::default());
+
+        let parent = "example.com";
+        disc.assign(parent, None);
+        disc.record(parent, None, FlowOutcome::DpiReset);
+        let p0 = disc.assign(parent, None);
+        assert_eq!(p0.id, Some(id0));
+        disc.record(parent, p0.id, FlowOutcome::Success);
+        disc.record(parent, p0.id, FlowOutcome::Success);
+
+        for child in ["a.example.com", "b.example.com"] {
+            let c = disc.assign(child, None);
+            assert_eq!(c.seed_tier, Some(SeedTier::ParentInherited));
+            disc.record(child, c.id, FlowOutcome::Success);
+            assert_eq!(disc.target_phase(child), Some(NetPhase::Active));
+        }
+
+        // Simulate the parent re-learning a different strategy.
+        {
+            let mut map = disc.targets.lock();
+            let p = map.get_mut(parent).unwrap();
+            p.active = Some(id1);
+            p.scores.clear();
+            let mut sc = ScoredStrategy::new(g.all()[1].clone());
+            sc.trials = 3;
+            sc.successes = 3;
+            p.scores.insert(id1, sc);
+            p.learned_via = Some(crate::profile::LearnedVia::GridSweep);
+        }
+
+        // Failure child: new parent strategy is only a trial; old working one
+        // remains Active and is used again after the trial fails.
+        let trial = disc.assign("a.example.com", None);
+        assert_eq!(trial.id, Some(id1));
+        assert_eq!(trial.seed_tier, Some(SeedTier::ParentInherited));
+        assert_eq!(trial.kind, TrialKind::Explore);
+        assert_eq!(disc.target_phase("a.example.com"), Some(NetPhase::Active));
+        let sum = disc.summary();
+        let a_sum = sum.iter().find(|t| t.key == "a.example.com").unwrap();
+        assert_eq!(
+            a_sum.active.as_deref(),
+            Some(g.all()[0].describe().as_str())
+        );
+        drop(sum);
+        let (ev, phase) = disc
+            .record("a.example.com", trial.id, FlowOutcome::DpiReset)
+            .unwrap();
+        assert_eq!(
+            ev,
+            DiscoveryEvent::InheritanceRecheckFailed {
+                parent: "example.com".into()
+            }
+        );
+        assert_eq!(phase, NetPhase::Active);
+        let after = disc.assign("a.example.com", None);
+        assert_eq!(after.id, Some(id0), "working old strategy stays active");
+        assert_eq!(after.kind, TrialKind::Exploit);
+        assert_eq!(after.seed_tier, None);
+
+        // Success child: the new parent strategy is promoted only after it
+        // produces a real success on this subdomain.
+        let trial_b = disc.assign("b.example.com", None);
+        assert_eq!(trial_b.id, Some(id1));
+        let (ev, phase) = disc
+            .record("b.example.com", trial_b.id, FlowOutcome::Success)
+            .unwrap();
+        assert!(matches!(
+            ev,
+            DiscoveryEvent::Promoted {
+                via_seed: Some(SeedTier::ParentInherited),
+                after: 1,
+                ..
+            }
+        ));
+        assert_eq!(phase, NetPhase::Active);
+        let sum = disc.summary();
+        let b_sum = sum.iter().find(|t| t.key == "b.example.com").unwrap();
+        assert_eq!(
+            b_sum.active.as_deref(),
+            Some(g.all()[1].describe().as_str())
+        );
+        assert_eq!(
+            b_sum.learned_via,
+            Some(crate::profile::LearnedVia::Inherited {
+                parent: "example.com".into()
+            })
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn forced_debug_inheritance_failure_uses_fallback_path() {
+        use crate::strategy::DefaultGenerator;
+        let g = DefaultGenerator::new(&EvasionConfig::default());
+        let id0 = g.all()[0].id();
+        let disc = Discovery::new(&EvasionConfig::default());
+        disc.assign("example.org", None);
+        disc.record("example.org", None, FlowOutcome::DpiReset);
+        let p = disc.assign("example.org", None);
+        assert_eq!(p.id, Some(id0));
+        disc.record("example.org", p.id, FlowOutcome::Success);
+        disc.record("example.org", p.id, FlowOutcome::Success);
+
+        disc.force_inheritance_failure(Some("api.example.org".into()));
+        let sub = "api.example.org";
+        let inherited = disc.assign(sub, None);
+        assert_eq!(inherited.seed_tier, Some(SeedTier::ParentInherited));
+        // The real network result is Success, but the debug hook forces the
+        // inherited trial to fail.
+        let (ev, phase) = disc
+            .record(sub, inherited.id, FlowOutcome::Success)
+            .unwrap();
+        assert_eq!(
+            ev,
+            DiscoveryEvent::InheritanceFailed {
+                parent: "example.org".into()
+            }
+        );
+        assert_eq!(phase, NetPhase::Discover);
+        assert_eq!(disc.target_phase("example.org"), Some(NetPhase::Active));
+        let next = disc.assign(sub, None);
+        assert_eq!(next.seed_tier, None);
+        assert_ne!(
+            next.id, inherited.id,
+            "failed inherited candidate is ruled out"
+        );
     }
 
     #[test]

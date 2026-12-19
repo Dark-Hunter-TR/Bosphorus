@@ -188,8 +188,12 @@ success promotes the inherited strategy and records
 logs `InheritanceFailed`, drops all seeds for that subdomain and runs an
 independent grid sweep; the parent's state is untouched. A previously inherited
 strategy that later demotes on the subdomain is never silently re-inherited.
-Sibling hosts in the same registered domain remain a separate, lower-priority
-seed tier (`DomainSibling`).
+If the parent later re-learns a different strategy, a working subdomain keeps
+its old strategy active; the new parent strategy is tried as a non-destructive
+verification trial on a later connection. Success promotes it; failure keeps
+the old working strategy and does not silently overwrite it. Sibling hosts in
+the same registered domain remain a separate, lower-priority seed tier
+(`DomainSibling`).
 
 ### Per-network memory (NetKey)
 

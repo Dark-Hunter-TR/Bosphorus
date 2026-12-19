@@ -614,9 +614,14 @@ pub struct EngineOpts {
     pub dns: Option<DnsPolicy>,
     /// Enable/disable the display-only ISP label lookup (`--isp-lookup`).
     pub isp_lookup: Option<bool>,
+    /// Debug/test-only: force one subdomain's inherited trial to fail.
+    #[cfg(debug_assertions)]
+    pub force_inheritance_failure: Option<String>,
 }
 
 pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
+    #[cfg(debug_assertions)]
+    let force_inheritance_failure = opts.force_inheritance_failure.clone();
     let EngineOpts {
         secs,
         strategy,
@@ -626,6 +631,7 @@ pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
         quic,
         dns,
         isp_lookup,
+        ..
     } = opts;
     let forced_mode = strategy.is_some();
     let dashboard_logs = if crate::dashboard::enabled() {
@@ -669,6 +675,10 @@ pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
     // on a non-elevated smoke run.
     let dns_guard_active = cfg.dns == DnsPolicy::Auto;
     let engine = build_engine(cfg, strategy);
+    #[cfg(debug_assertions)]
+    if let Some(host) = force_inheritance_failure {
+        engine.force_inheritance_failure_for(Some(host));
+    }
     if dns_guard_active {
         engine.set_dns_resolver(Arc::new(crate::doh::WindowsDohResolver::new()));
         let flushed = crate::doh::flush_system_dns_cache();

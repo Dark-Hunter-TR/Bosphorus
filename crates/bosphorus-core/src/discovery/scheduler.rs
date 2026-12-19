@@ -79,6 +79,9 @@ pub enum DiscoveryEvent {
     /// An inherited parent-domain strategy failed on this subdomain; the
     /// target drops seeds and falls back to independent grid discovery.
     InheritanceFailed { parent: String },
+    /// A newly re-learned parent strategy failed verification on a working
+    /// subdomain; the previous active strategy stays in place.
+    InheritanceRecheckFailed { parent: String },
     /// Every grid candidate was tried and none worked.
     Exhausted { tried: usize },
     /// The exhaustion backoff elapsed; only candidates whose own failure is at

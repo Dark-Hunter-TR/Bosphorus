@@ -255,6 +255,12 @@ pub struct TargetState {
     /// The inherited parent strategy failed on this subdomain; skip further
     /// seeds and run independent grid discovery for this target.
     pub inheritance_failed: bool,
+    /// New parent strategy currently being verified on this Active target while
+    /// the old working strategy stays active as the fallback.
+    pub recheck_candidate: Option<(StrategyId, String)>,
+    /// New parent strategy that failed verification; do not retry the same id
+    /// while the current working strategy remains active.
+    pub recheck_rejected: Option<StrategyId>,
 }
 
 impl TargetState {
@@ -283,6 +289,8 @@ impl TargetState {
             last_failure_unix: 0,
             inherited_from: None,
             inheritance_failed: false,
+            recheck_candidate: None,
+            recheck_rejected: None,
         }
     }
 
@@ -343,6 +351,8 @@ impl TargetState {
         self.probation = false;
         self.inherited_from = None;
         self.inheritance_failed = false;
+        self.recheck_candidate = None;
+        self.recheck_rejected = None;
     }
 
     /// Release memory a terminal-phase target no longer needs. A full sweep to
