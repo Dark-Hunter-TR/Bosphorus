@@ -1,0 +1,14 @@
+{
+  "bypass_check": {
+    "control_target_id": null,
+    "known_dpi_process_names": null,
+    "handle_inspector": null
+  },
+  "targets": [
+    {
+      "id": "discord-home",
+      "url": "https://discord.com/",
+      "method": "GET"
+    }
+  ]
+}
