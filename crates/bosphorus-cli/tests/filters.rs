@@ -58,6 +58,34 @@ fn the_selective_quic_clause_is_present_and_version_agnostic() {
     );
 }
 
+/// Windows capture must not require a complete, contiguous ClientHello in
+/// one TCP segment. Segmentation and retransmission can split the handshake;
+/// protocol classification belongs in the shared engine, not the WinDivert
+/// kernel filter.
+#[test]
+fn outbound_filter_keeps_broad_tls_port_capture() {
+    let f = filter::build(&EvasionConfig::default()).expect("build");
+    let s = f.main.to_str().unwrap();
+
+    assert!(s.contains("outbound and"));
+    assert!(s.contains("tcp.Ack"));
+    assert!(s.contains("tcp.DstPort == 443"));
+
+    for narrowed in [
+        "tcp.PayloadLength >= 6",
+        "tcp.Payload[0] == 0x16 and tcp.Payload[1] == 0x03",
+        "tcp.Payload[5] == 0x01",
+    ] {
+        assert!(
+            !s.contains(narrowed),
+            "WinDivert filter must not require a complete ClientHello signature: {narrowed} in {s}"
+        );
+    }
+
+    compile_filter(&f.main, Layer::Network)
+        .expect("broad outbound filter accepted by WinDivert");
+}
+
 #[test]
 fn quic_all_drop_covers_all_configured_tls_ports_and_compiles() {
     let cfg = EvasionConfig {
