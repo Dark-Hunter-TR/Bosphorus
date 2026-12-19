@@ -3,12 +3,15 @@
 //! The Windows CLI/service and the Linux runtime both depend on this crate so
 //! the user-facing behavior stays identical across platforms.
 
+pub mod components;
 pub mod event_ring;
+pub mod i18n;
 pub mod ipc;
 pub mod isp_lookup;
 pub mod paths;
 pub mod profiles;
 pub mod snapshot;
+pub mod theme;
 pub mod tui;
 pub mod util;
 pub mod view;

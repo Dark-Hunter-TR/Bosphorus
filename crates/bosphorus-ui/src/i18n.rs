@@ -1,0 +1,1037 @@
+//! Shared language state and user-facing catalog (English + Turkish).
+//!
+//! Every console surface (profile TUI, service screens, action reports,
+//! launcher and update views) resolves user-visible strings through this
+//! module so `--lang` switches all of them together.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use crate::util::sanitize_line;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    En,
+    Tr,
+}
+
+static CURRENT: AtomicU8 = AtomicU8::new(Lang::En as u8);
+
+pub fn set(lang: Lang) {
+    CURRENT.store(lang as u8, Ordering::Relaxed);
+}
+
+pub fn get() -> Lang {
+    match CURRENT.load(Ordering::Relaxed) {
+        1 => Lang::Tr,
+        _ => Lang::En,
+    }
+}
+
+pub fn parse(value: &str) -> Option<Lang> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "en" | "en-us" | "english" => Some(Lang::En),
+        "tr" | "tr-tr" | "turkish" | "turkce" | "türkçe" => Some(Lang::Tr),
+        _ => None,
+    }
+}
+
+pub fn lang_code(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "en",
+        Lang::Tr => "tr",
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Msg {
+    HeaderConnecting,
+    HeaderLiveService,
+    HeaderLiveEngine,
+    HeaderElevationNeeded,
+    HeaderSavedProfiles,
+    ModeForced,
+    ModeAuto,
+    NoticeConnecting,
+    NoticeNoLiveEngine,
+    NoticeLiveLogs,
+    TerminalTooSmall,
+    SidebarTitle,
+    NoIspTitle,
+    NoIspHelp,
+    BadgeDetected,
+    BadgeFallback,
+    ProfilesTitle,
+    NoDataTitle,
+    NoDataHelp,
+    ProfileStoresTitle,
+    OverviewTitle,
+    DetectedLabel,
+    NetworkFallbackLabel,
+    LookupDisabledDetail,
+    LookupFailedDetail,
+    NetworkFingerprintDetail,
+    ProfileNotWritten,
+    LiveSuffix,
+    SitesTitle,
+    NoSitesTitle,
+    NoSitesHelp,
+    NoSitesHint,
+    ColHost,
+    ColStatus,
+    ColStrategy,
+    ColLearned,
+    ColVerified,
+    ColOkTrial,
+    LogsScopeAll,
+    NoRuntimeLogs,
+    NoSiteLogs,
+    LogsNeedElevation,
+    NoLiveLogs,
+    FooterKeys,
+    HelpTitle,
+    HelpSectionNavigation,
+    HelpMove,
+    HelpTab,
+    HelpEnter,
+    HelpEsc,
+    HelpPage,
+    HelpMouse,
+    HelpSectionActions,
+    HelpLogs,
+    HelpElevate,
+    HelpRefresh,
+    HelpQuit,
+    HelpSectionNotes,
+    HelpNoteLabels,
+    HelpNoteFallback,
+    HelpNoteOldProfiles,
+    HelpClose,
+    PlainNoIsps,
+    PlainIspsTitle,
+    PlainProfileFiles,
+    PlainSitesTitle,
+    PlainNoSites,
+    PlainLogsTitle,
+    PlainSelectPrompt,
+    PlainContinuePrompt,
+    MenuFooter,
+    PlainLiveService,
+    PlainLiveEngine,
+    PlainConnecting,
+    PlainElevationNeeded,
+    PlainSavedProfiles,
+    StoreUser,
+    StoreService,
+    StoreCustom,
+    StrategyPassthrough,
+    LearnedNotBlocked,
+    LearnedUnknown,
+    StatusProbing,
+    StatusDiscovering,
+    StatusExhausted,
+    StatusActivePassthrough,
+    StatusActive,
+    StatusProbation,
+    SourceEncryptedDns,
+}
+
+pub fn text(lang: Lang, msg: Msg) -> &'static str {
+    use Lang::{En, Tr};
+    use Msg::*;
+    match (lang, msg) {
+        (En, HeaderConnecting) => "CONNECTING",
+        (Tr, HeaderConnecting) => "BAĞLANIYOR",
+        (En, HeaderLiveService) => "LIVE SERVICE",
+        (Tr, HeaderLiveService) => "CANLI SERVİS",
+        (En, HeaderLiveEngine) => "LIVE ENGINE",
+        (Tr, HeaderLiveEngine) => "CANLI MOTOR",
+        (En, HeaderElevationNeeded) => "ELEVATION NEEDED",
+        (Tr, HeaderElevationNeeded) => "YÖNETİCİ GEREKLİ",
+        (En, HeaderSavedProfiles) => "SAVED PROFILES",
+        (Tr, HeaderSavedProfiles) => "KAYITLI PROFİLLER",
+        (En, ModeForced) => "forced",
+        (Tr, ModeForced) => "sabit",
+        (En, ModeAuto) => "auto",
+        (Tr, ModeAuto) => "otomatik",
+        (En, NoticeConnecting) => "Connecting to engine IPC...",
+        (Tr, NoticeConnecting) => "Motor IPC bağlantısı kuruluyor...",
+        (En, NoticeNoLiveEngine) => "No live engine. Profile viewer only.",
+        (Tr, NoticeNoLiveEngine) => "Canlı motor yok. Yalnızca profil görüntüleyici.",
+        (En, NoticeLiveLogs) => "live logs available",
+        (Tr, NoticeLiveLogs) => "canlı günlükler mevcut",
+        (En, TerminalTooSmall) => "Terminal too small.",
+        (Tr, TerminalTooSmall) => "Terminal çok küçük.",
+        (En, SidebarTitle) => "ISPs & Networks",
+        (Tr, SidebarTitle) => "ISS'ler ve Ağlar",
+        (En, NoIspTitle) => "No ISP profiles yet",
+        (Tr, NoIspTitle) => "Henüz ISS profili yok",
+        (En, NoIspHelp) => {
+            "Run the engine or service and browse a blocked site; learned networks appear here."
+        }
+        (Tr, NoIspHelp) => {
+            "Motoru veya servisi çalıştırıp engelli bir siteye gidin; öğrenilen ağlar burada görünür."
+        }
+        (En, BadgeDetected) => "detected",
+        (Tr, BadgeDetected) => "tespit edildi",
+        (En, BadgeFallback) => "fallback",
+        (Tr, BadgeFallback) => "yedek",
+        (En, ProfilesTitle) => "Profiles",
+        (Tr, ProfilesTitle) => "Profiller",
+        (En, NoDataTitle) => "No ISP profile data available",
+        (Tr, NoDataTitle) => "Kullanılabilir ISS profil verisi yok",
+        (En, NoDataHelp) => {
+            "Bosphorus stores one discovery profile per network. Once the engine learns a working strategy, the network and its per-site results appear here."
+        }
+        (Tr, NoDataHelp) => {
+            "Bosphorus her ağ için bir keşif profili saklar. Motor çalışan bir strateji öğrendiğinde ağ ve site sonuçları burada görünür."
+        }
+        (En, ProfileStoresTitle) => "Profile stores:",
+        (Tr, ProfileStoresTitle) => "Profil depoları:",
+        (En, OverviewTitle) => "ISP overview",
+        (Tr, OverviewTitle) => "ISS genel bakış",
+        (En, DetectedLabel) => "detected label",
+        (Tr, DetectedLabel) => "tespit edilen etiket",
+        (En, NetworkFallbackLabel) => "network fallback",
+        (Tr, NetworkFallbackLabel) => "ağ yedeği",
+        (En, LookupDisabledDetail) => "display-label lookup disabled by setting/flag",
+        (Tr, LookupDisabledDetail) => "görünen ad araması ayar/bayrak ile kapatıldı",
+        (En, LookupFailedDetail) => "ISP label lookup failed; showing network fallback",
+        (Tr, LookupFailedDetail) => "ISS adı araması başarısız; ağ yedeği gösteriliyor",
+        (En, NetworkFingerprintDetail) => "display label comes from the network fingerprint",
+        (Tr, NetworkFingerprintDetail) => "görünen ad ağ parmak izinden geliyor",
+        (En, ProfileNotWritten) => "(profile file not written yet)",
+        (Tr, ProfileNotWritten) => "(profil dosyası henüz yazılmadı)",
+        (En, LiveSuffix) => "(live)",
+        (Tr, LiveSuffix) => "(canlı)",
+        (En, SitesTitle) => "Sites",
+        (Tr, SitesTitle) => "Siteler",
+        (En, NoSitesTitle) => "No sites learned yet for this ISP.",
+        (Tr, NoSitesTitle) => "Bu ISS için henüz site öğrenilmedi.",
+        (En, NoSitesHelp) => {
+            "Browse a blocked site through this network. Bosphorus probes it, finds a working strategy and records the result here."
+        }
+        (Tr, NoSitesHelp) => {
+            "Bu ağ üzerinden engelli bir siteye gidin. Bosphorus siteyi yoklar, çalışan bir strateji bulur ve sonucu buraya kaydeder."
+        }
+        (En, NoSitesHint) => "Profile files for this ISP are listed above.",
+        (Tr, NoSitesHint) => "Bu ISS'nin profil dosyaları yukarıda listelenir.",
+        (En, ColHost) => "HOST",
+        (Tr, ColHost) => "SUNUCU",
+        (En, ColStatus) => "STATUS",
+        (Tr, ColStatus) => "DURUM",
+        (En, ColStrategy) => "STRATEGY",
+        (Tr, ColStrategy) => "STRATEJİ",
+        (En, ColLearned) => "LEARNED",
+        (Tr, ColLearned) => "ÖĞRENME",
+        (En, ColVerified) => "VERIFIED",
+        (Tr, ColVerified) => "DOĞRULAMA",
+        (En, ColOkTrial) => "OK/TRIAL",
+        (Tr, ColOkTrial) => "OK/DENEME",
+        (En, LogsScopeAll) => "all logs",
+        (Tr, LogsScopeAll) => "tüm günlükler",
+        (En, NoRuntimeLogs) => "No runtime log lines yet.",
+        (Tr, NoRuntimeLogs) => "Henüz çalışma zamanı günlük satırı yok.",
+        (En, NoSiteLogs) => "No log lines for this site yet.",
+        (Tr, NoSiteLogs) => "Bu site için henüz günlük satırı yok.",
+        (En, LogsNeedElevation) => {
+            "Live logs require a service IPC connection (press E to request elevation)."
+        }
+        (Tr, LogsNeedElevation) => {
+            "Canlı günlükler için servis IPC bağlantısı gerekir (yükseltme için E'ye basın)."
+        }
+        (En, NoLiveLogs) => {
+            "No live engine logs available. Start the engine or service to stream logs."
+        }
+        (Tr, NoLiveLogs) => {
+            "Canlı motor günlüğü yok. Günlük akışı için motoru veya servisi başlatın."
+        }
+        (En, FooterKeys) => {
+            " Up/Down move  Tab pane  Enter open  Esc back  a logs  E elevate  r refresh  ? help  q quit "
+        }
+        (Tr, FooterKeys) => {
+            " Yukarı/Aşağı gez  Tab bölme  Enter aç  Esc geri  a günlük  E yükselt  r yenile  ? yardım  q çık "
+        }
+        (En, HelpTitle) => "Keyboard & mouse",
+        (Tr, HelpTitle) => "Klavye ve fare",
+        (En, HelpSectionNavigation) => "Navigation",
+        (Tr, HelpSectionNavigation) => "Gezinme",
+        (En, HelpMove) => "  Up/Down or j/k     move selection / scroll logs",
+        (Tr, HelpMove) => "  Yukarı/Aşağı veya j/k  seçimi taşı / günlükleri kaydır",
+        (En, HelpTab) => "  Tab / Shift-Tab    switch pane: ISPs -> Sites -> Logs",
+        (Tr, HelpTab) => "  Tab / Shift-Tab    bölme değiştir: ISS'ler -> Siteler -> Günlükler",
+        (En, HelpEnter) => "  Enter              open ISP detail / focus next pane",
+        (Tr, HelpEnter) => "  Enter              ISS detayını aç / sonraki bölmeye geç",
+        (En, HelpEsc) => "  Esc                back to ISP list",
+        (Tr, HelpEsc) => "  Esc                ISS listesine dön",
+        (En, HelpPage) => "  PgUp/PgDn Home/End move by page / jump",
+        (Tr, HelpPage) => "  PgUp/PgDn Home/End sayfa sayfa taşı / başa-sona git",
+        (En, HelpMouse) => "  Mouse              click ISP or site row, wheel scrolls",
+        (Tr, HelpMouse) => "  Fare               ISS veya site satırına tıkla, tekerlekle kaydır",
+        (En, HelpSectionActions) => "Actions",
+        (Tr, HelpSectionActions) => "Eylemler",
+        (En, HelpLogs) => "  a                  logs: selected site / all logs",
+        (Tr, HelpLogs) => "  a                  günlükler: seçili site / tüm günlükler",
+        (En, HelpElevate) => "  E                  request elevation for service IPC",
+        (Tr, HelpElevate) => "  E                  servis IPC için yönetici izni iste",
+        (En, HelpRefresh) => "  r                  rescan profile stores now",
+        (Tr, HelpRefresh) => "  r                  profil depolarını şimdi yeniden tara",
+        (En, HelpQuit) => "  q or Ctrl-C        quit",
+        (Tr, HelpQuit) => "  q veya Ctrl-C      çık",
+        (En, HelpSectionNotes) => "Viewer notes",
+        (Tr, HelpSectionNotes) => "Görüntüleyici notları",
+        (En, HelpNoteLabels) => "  Detected ISP labels are cached display metadata only.",
+        (Tr, HelpNoteLabels) => "  Tespit edilen ISS adları yalnızca önbelleğe alınmış görünen addır.",
+        (En, HelpNoteFallback) => "  Fallback labels come from the network fingerprint.",
+        (Tr, HelpNoteFallback) => "  Yedek adlar ağ parmak izinden gelir.",
+        (En, HelpNoteOldProfiles) => "  Old profiles without provenance show 'unknown'.",
+        (Tr, HelpNoteOldProfiles) => "  Kökeni olmayan eski profiller 'bilinmiyor' gösterir.",
+        (En, HelpClose) => "Press Esc to close",
+        (Tr, HelpClose) => "Kapatmak için Esc'ye basın",
+        (En, PlainNoIsps) => "No ISP profiles found. No sites learned yet.",
+        (Tr, PlainNoIsps) => "ISS profili bulunamadı. Henüz site öğrenilmedi.",
+        (En, PlainIspsTitle) => "ISPs / networks:",
+        (Tr, PlainIspsTitle) => "ISS'ler / ağlar:",
+        (En, PlainProfileFiles) => "Profile files:",
+        (Tr, PlainProfileFiles) => "Profil dosyaları:",
+        (En, PlainSitesTitle) => "Sites:",
+        (Tr, PlainSitesTitle) => "Siteler:",
+        (En, PlainNoSites) => "No sites learned yet for this ISP.",
+        (Tr, PlainNoSites) => "Bu ISS için henüz site öğrenilmedi.",
+        (En, PlainLogsTitle) => "Logs:",
+        (Tr, PlainLogsTitle) => "Günlükler:",
+        (En, PlainSelectPrompt) => "Select ISP number for detail (q to quit): ",
+        (Tr, PlainSelectPrompt) => "Detay için ISS numarasını seçin (çıkmak için q): ",
+        (En, PlainContinuePrompt) => "Press Enter to continue...",
+        (Tr, PlainContinuePrompt) => "Devam etmek için Enter'a basın...",
+        (En, MenuFooter) => "Up/Down move  Enter select  Q quit",
+        (Tr, MenuFooter) => "Yukarı/Aşağı gez  Enter seç  Q çık",
+        (En, PlainLiveService) => "live service",
+        (Tr, PlainLiveService) => "canlı servis",
+        (En, PlainLiveEngine) => "live engine",
+        (Tr, PlainLiveEngine) => "canlı motor",
+        (En, PlainConnecting) => "connecting",
+        (Tr, PlainConnecting) => "bağlanıyor",
+        (En, PlainElevationNeeded) => "elevation needed",
+        (Tr, PlainElevationNeeded) => "yönetici gerekli",
+        (En, PlainSavedProfiles) => "saved profiles",
+        (Tr, PlainSavedProfiles) => "kayıtlı profiller",
+        (En, StoreUser) => "user store",
+        (Tr, StoreUser) => "kullanıcı deposu",
+        (En, StoreService) => "service store",
+        (Tr, StoreService) => "servis deposu",
+        (En, StoreCustom) => "custom store",
+        (Tr, StoreCustom) => "özel depo",
+        (En, StrategyPassthrough) => "passthrough (no strategy)",
+        (Tr, StrategyPassthrough) => "doğrudan geçiş (strateji yok)",
+        (En, LearnedNotBlocked) => "not blocked",
+        (Tr, LearnedNotBlocked) => "engelli değil",
+        (En, LearnedUnknown) => "unknown (older profile)",
+        (Tr, LearnedUnknown) => "bilinmiyor (eski profil)",
+        (En, StatusProbing) => "probing",
+        (Tr, StatusProbing) => "yoklanıyor",
+        (En, StatusDiscovering) => "discovering",
+        (Tr, StatusDiscovering) => "keşfediliyor",
+        (En, StatusExhausted) => "exhausted",
+        (Tr, StatusExhausted) => "tükendi",
+        (En, StatusActivePassthrough) => "active (passthrough)",
+        (Tr, StatusActivePassthrough) => "etkin (doğrudan geçiş)",
+        (En, StatusActive) => "active",
+        (Tr, StatusActive) => "etkin",
+        (En, StatusProbation) => "probation",
+        (Tr, StatusProbation) => "deneme süresinde",
+        (En, SourceEncryptedDns) => "encrypted DNS lookup",
+        (Tr, SourceEncryptedDns) => "şifreli DNS araması",
+    }
+}
+
+pub fn t(msg: Msg) -> &'static str {
+    text(get(), msg)
+}
+
+pub fn version_line(app_version: &str, core_version: &str) -> String {
+    let app = sanitize_line(app_version);
+    let core = sanitize_line(core_version);
+    match get() {
+        Lang::En => format!("v{app}  core {core}"),
+        Lang::Tr => format!("v{app}  çekirdek {core}"),
+    }
+}
+
+pub fn plain_version_line(app_version: Option<&str>, core_version: &str) -> String {
+    let core = sanitize_line(core_version);
+    match (get(), app_version) {
+        (Lang::En, Some(app)) => format!("v{} core {core}", sanitize_line(app)),
+        (Lang::Tr, Some(app)) => format!("v{} çekirdek {core}", sanitize_line(app)),
+        (Lang::En, None) => format!("core {core}"),
+        (Lang::Tr, None) => format!("çekirdek {core}"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn header_stats_line(
+    packets: u64,
+    flows: usize,
+    flow_cap: usize,
+    active: usize,
+    working: usize,
+    dns: &str,
+    mode: &str,
+    quic: &str,
+) -> String {
+    let quic = sanitize_line(quic);
+    match get() {
+        Lang::En => format!(
+            " packets {packets}  flows {flows}/{flow_cap}  targets {active} active, {working} working  {dns}  mode {mode}  QUIC {quic}"
+        ),
+        Lang::Tr => format!(
+            " paket {packets}  akış {flows}/{flow_cap}  hedef {active} etkin, {working} çalışıyor  {dns}  mod {mode}  QUIC {quic}"
+        ),
+    }
+}
+
+pub fn header_dns_summary(queries: u64, rewritten: u64) -> String {
+    match get() {
+        Lang::En => format!("DNS {queries}q/{rewritten}fix"),
+        Lang::Tr => format!("DNS {queries}s/{rewritten}düzeltme"),
+    }
+}
+
+pub fn terminal_too_small_detail(width: u16, height: u16) -> String {
+    match get() {
+        Lang::En => format!("Current {width}x{height}; minimum 64x18. Resize or press q to quit."),
+        Lang::Tr => {
+            format!("Geçerli {width}x{height}; en az 64x18 gerekir. Yeniden boyutlandırın veya q ile çıkın.")
+        }
+    }
+}
+
+pub fn stores_scanned(count: usize) -> String {
+    match get() {
+        Lang::En => format!("Stores scanned: {count}"),
+        Lang::Tr => format!("Taranan depolar: {count}"),
+    }
+}
+
+pub fn sidebar_counts(sites: usize, active: usize, networks: usize) -> String {
+    match get() {
+        Lang::En => format!("{sites} site(s)  {active} active  {networks} net"),
+        Lang::Tr => format!("{sites} site  {active} etkin  {networks} ağ"),
+    }
+}
+
+pub fn more_networks(count: usize) -> String {
+    match get() {
+        Lang::En => format!("+{count} more network profile(s)"),
+        Lang::Tr => format!("+{count} daha fazla ağ profili"),
+    }
+}
+
+pub fn sites_learned(count: usize) -> String {
+    match get() {
+        Lang::En => format!("Sites  ({count} learned)"),
+        Lang::Tr => format!("Siteler  ({count} öğrenildi)"),
+    }
+}
+
+pub fn site_range(start: usize, end: usize, total: usize) -> String {
+    match get() {
+        Lang::En => format!(" {start}-{end} of {total} "),
+        Lang::Tr => format!(" {start}-{end} / {total} "),
+    }
+}
+
+pub fn logs_scope_site(host: &str) -> String {
+    let host = sanitize_line(host);
+    match get() {
+        Lang::En => format!("site: {host}"),
+        Lang::Tr => format!("site: {host}"),
+    }
+}
+
+pub fn logs_title(scope: &str, count: usize) -> String {
+    let scope = sanitize_line(scope);
+    match get() {
+        Lang::En => format!("Logs - {scope}  ({count})  [a: toggle]"),
+        Lang::Tr => format!("Günlükler - {scope}  ({count})  [a: değiştir]"),
+    }
+}
+
+pub fn plain_live_line(
+    packets: u64,
+    flows: usize,
+    flow_cap: usize,
+    dns_queries: u64,
+    dns_fixed: u64,
+    targets: usize,
+) -> String {
+    match get() {
+        Lang::En => format!(
+            "LIVE: packets={packets} flows={flows}/{flow_cap} dns_queries={dns_queries} dns_fixed={dns_fixed} targets={targets}"
+        ),
+        Lang::Tr => format!(
+            "CANLI: paket={packets} akış={flows}/{flow_cap} dns_sorgu={dns_queries} dns_düzeltme={dns_fixed} hedef={targets}"
+        ),
+    }
+}
+
+pub fn plain_notice(msg: &str) -> String {
+    let msg = sanitize_line(msg);
+    match get() {
+        Lang::En => format!("NOTICE: {msg}"),
+        Lang::Tr => format!("BİLDİRİM: {msg}"),
+    }
+}
+
+pub fn plain_store(line: &str) -> String {
+    let line = sanitize_line(line);
+    match get() {
+        Lang::En => format!("STORE: {line}"),
+        Lang::Tr => format!("DEPO: {line}"),
+    }
+}
+
+pub fn display_label_network_at(gateway: &str) -> String {
+    let gateway = sanitize_line(gateway);
+    match get() {
+        Lang::En => format!("Network at {gateway}"),
+        Lang::Tr => format!("Ağ: {gateway}"),
+    }
+}
+
+pub fn display_label_unknown_network() -> String {
+    match get() {
+        Lang::En => "Unknown network".to_string(),
+        Lang::Tr => "Bilinmeyen ağ".to_string(),
+    }
+}
+
+pub fn display_label_network_short(short: &str) -> String {
+    let short = sanitize_line(short);
+    match get() {
+        Lang::En => format!("Network {short}"),
+        Lang::Tr => format!("Ağ {short}"),
+    }
+}
+
+pub fn source_network_fallback_disabled() -> String {
+    match get() {
+        Lang::En => "network fallback (ISP lookup disabled)".to_string(),
+        Lang::Tr => "ağ yedeği (ISS adı araması kapalı)".to_string(),
+    }
+}
+
+pub fn source_network_fallback_failed() -> String {
+    match get() {
+        Lang::En => "network fallback (ISP lookup failed)".to_string(),
+        Lang::Tr => "ağ yedeği (ISS adı araması başarısız)".to_string(),
+    }
+}
+
+pub fn source_network_fallback() -> String {
+    match get() {
+        Lang::En => "network fallback".to_string(),
+        Lang::Tr => "ağ yedeği".to_string(),
+    }
+}
+
+pub fn source_network_fallback_no_meta() -> String {
+    match get() {
+        Lang::En => "network fallback (no metadata)".to_string(),
+        Lang::Tr => "ağ yedeği (meta veri yok)".to_string(),
+    }
+}
+
+pub fn connection_service_elevation(msg: &str) -> String {
+    let msg = sanitize_line(msg);
+    match get() {
+        Lang::En => format!("Service IPC requires elevation ({msg}). Showing accessible profile stores; press E to request elevation."),
+        Lang::Tr => format!("Servis IPC yönetici izni gerektiriyor ({msg}). Erişilebilir profil depoları gösteriliyor; yükseltme için E'ye basın."),
+    }
+}
+
+pub fn connection_service_notice() -> String {
+    match get() {
+        Lang::En => {
+            "Service live data is unavailable until connected with Administrator/root rights."
+                .to_string()
+        }
+        Lang::Tr => {
+            "Yönetici/root haklarıyla bağlanana kadar canlı servis verisi kullanılamaz.".to_string()
+        }
+    }
+}
+
+pub fn connection_engine_permission(msg: &str) -> String {
+    let msg = sanitize_line(msg);
+    match get() {
+        Lang::En => format!(
+            "Live engine IPC requires permission ({msg}). Showing accessible profile stores."
+        ),
+        Lang::Tr => format!(
+            "Canlı motor IPC izni gerekiyor ({msg}). Erişilebilir profil depoları gösteriliyor."
+        ),
+    }
+}
+
+pub fn connection_service_unreachable(other: &str) -> String {
+    let other = sanitize_line(other);
+    match get() {
+        Lang::En => format!("Service IPC is not reachable and no interactive engine is running ({other}). Showing saved profiles from accessible stores."),
+        Lang::Tr => format!("Servis IPC'ye ulaşılamıyor ve etkileşimli motor çalışmıyor ({other}). Erişilebilir depolardaki kayıtlı profiller gösteriliyor."),
+    }
+}
+
+pub fn connection_no_engine(other: &str) -> String {
+    let other = sanitize_line(other);
+    match get() {
+        Lang::En => format!("No live engine IPC found ({other}). Showing saved profiles from accessible stores."),
+        Lang::Tr => format!("Canlı motor IPC bulunamadı ({other}). Erişilebilir depolardaki kayıtlı profiller gösteriliyor."),
+    }
+}
+
+pub fn connection_lost(err: &str) -> String {
+    let err = sanitize_line(err);
+    match get() {
+        Lang::En => format!("Live IPC connection lost ({err}). Showing saved profiles."),
+        Lang::Tr => format!("Canlı IPC bağlantısı koptu ({err}). Kayıtlı profiller gösteriliyor."),
+    }
+}
+
+pub fn connection_lost_retry(err: &str) -> String {
+    let err = sanitize_line(err);
+    match get() {
+        Lang::En => format!("Live IPC connection lost ({err}). Retrying in the background."),
+        Lang::Tr => format!("Canlı IPC bağlantısı koptu ({err}). Arka planda yeniden deneniyor."),
+    }
+}
+
+pub fn connection_access_denied(err: &str) -> String {
+    let err = sanitize_line(err);
+    match get() {
+        Lang::En => format!("Live IPC access denied ({err}). Showing accessible profile stores; press E to request elevation."),
+        Lang::Tr => format!("Canlı IPC erişimi reddedildi ({err}). Erişilebilir profil depoları gösteriliyor; yükseltme için E'ye basın."),
+    }
+}
+
+pub fn flash_need_admin() -> String {
+    match get() {
+        Lang::En => {
+            "Restart this command with Administrator/root rights to connect to service IPC."
+                .to_string()
+        }
+        Lang::Tr => {
+            "Servis IPC'ye bağlanmak için bu komutu Yönetici/root haklarıyla yeniden başlatın."
+                .to_string()
+        }
+    }
+}
+
+pub fn flash_elevation_declined() -> String {
+    match get() {
+        Lang::En => "Elevation declined; continuing with the user-level profile store.".to_string(),
+        Lang::Tr => "Yükseltme reddedildi; kullanıcı düzeyindeki profil deposuyla devam ediliyor."
+            .to_string(),
+    }
+}
+
+pub fn flash_refreshing() -> String {
+    match get() {
+        Lang::En => "Refreshing profile stores...".to_string(),
+        Lang::Tr => "Profil depoları yenileniyor...".to_string(),
+    }
+}
+
+pub fn service_store_live() -> String {
+    match get() {
+        Lang::En => "service store (live IPC)".to_string(),
+        Lang::Tr => "servis deposu (canlı IPC)".to_string(),
+    }
+}
+
+pub fn user_store_live() -> String {
+    match get() {
+        Lang::En => "user store (live IPC)".to_string(),
+        Lang::Tr => "kullanıcı deposu (canlı IPC)".to_string(),
+    }
+}
+
+pub fn profile_path_not_written() -> String {
+    match get() {
+        Lang::En => "(profile not written yet)".to_string(),
+        Lang::Tr => "(profil henüz yazılmadı)".to_string(),
+    }
+}
+
+pub fn store_access_line(kind: &str, dir: &str, records: usize) -> String {
+    let kind = sanitize_line(kind);
+    let dir = sanitize_line(dir);
+    match get() {
+        Lang::En => format!("{kind}: {dir} ({records} profile(s))"),
+        Lang::Tr => format!("{kind}: {dir} ({records} profil)"),
+    }
+}
+
+pub fn store_unavailable_line(kind: &str, dir: &str, error: &str) -> String {
+    let kind = sanitize_line(kind);
+    let dir = sanitize_line(dir);
+    let error = sanitize_line(error);
+    match get() {
+        Lang::En => format!("{kind}: {dir} - unavailable: {error}"),
+        Lang::Tr => format!("{kind}: {dir} - kullanılamıyor: {error}"),
+    }
+}
+
+pub fn store_not_created_line(kind: &str, dir: &str) -> String {
+    let kind = sanitize_line(kind);
+    let dir = sanitize_line(dir);
+    match get() {
+        Lang::En => format!("{kind}: {dir} - not created yet"),
+        Lang::Tr => format!("{kind}: {dir} - henüz oluşturulmadı"),
+    }
+}
+
+pub fn status_discovering_progress(tried: usize, total: usize) -> String {
+    match get() {
+        Lang::En => format!("discovering {tried}/{total}"),
+        Lang::Tr => format!("keşfediliyor {tried}/{total}"),
+    }
+}
+
+pub fn status_failure(count: u8) -> String {
+    match get() {
+        Lang::En => format!("failure {count}"),
+        Lang::Tr => format!("hata {count}"),
+    }
+}
+
+pub fn status_combine(base: &str, extras: &[String]) -> String {
+    if extras.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base} ({})", extras.join(", "))
+    }
+}
+
+pub fn meta_source(source: &str) -> String {
+    let source = sanitize_line(source);
+    match get() {
+        Lang::En => format!("source: {source}"),
+        Lang::Tr => format!("kaynak: {source}"),
+    }
+}
+
+pub fn meta_asn(asn: &str) -> String {
+    format!("ASN: {}", sanitize_line(asn))
+}
+
+pub fn meta_public_ip(shown: &str) -> String {
+    let shown = sanitize_line(shown);
+    match get() {
+        Lang::En => format!("public IP: {shown}"),
+        Lang::Tr => format!("genel IP: {shown}"),
+    }
+}
+
+pub fn meta_detected(when: &str) -> String {
+    let when = sanitize_line(when);
+    match get() {
+        Lang::En => format!("detected: {when}"),
+        Lang::Tr => format!("tespit: {when}"),
+    }
+}
+
+pub fn meta_profile_label() -> &'static str {
+    match get() {
+        Lang::En => "profile ",
+        Lang::Tr => "profil ",
+    }
+}
+
+pub fn meta_stores(last: &str) -> String {
+    let last = sanitize_line(last);
+    match get() {
+        Lang::En => format!("stores: {last}"),
+        Lang::Tr => format!("depolar: {last}"),
+    }
+}
+
+pub fn plain_isp_line(name: &str) -> String {
+    let name = sanitize_line(name);
+    match get() {
+        Lang::En => format!("ISP: {name}"),
+        Lang::Tr => format!("ISS: {name}"),
+    }
+}
+
+pub fn plain_source_line(source: &str) -> String {
+    let source = sanitize_line(source);
+    match get() {
+        Lang::En => format!("Source: {source}"),
+        Lang::Tr => format!("Kaynak: {source}"),
+    }
+}
+
+pub fn plain_asn_line(asn: &str) -> String {
+    match get() {
+        Lang::En => format!("ASN: {}", sanitize_line(asn)),
+        Lang::Tr => format!("ASN: {}", sanitize_line(asn)),
+    }
+}
+
+pub fn plain_public_ip_line(shown: &str) -> String {
+    let shown = sanitize_line(shown);
+    match get() {
+        Lang::En => format!("Public IP: {shown}"),
+        Lang::Tr => format!("Genel IP: {shown}"),
+    }
+}
+
+pub fn plain_profile_not_written(key: &str) -> String {
+    let key = sanitize_line(key);
+    match get() {
+        Lang::En => format!("  {key} (not written yet)"),
+        Lang::Tr => format!("  {key} (henüz yazılmadı)"),
+    }
+}
+
+pub fn plain_isp_row(index: usize, name: &str, detected: bool, sites: usize) -> String {
+    let name = sanitize_line(name);
+    let badge = if detected {
+        t(Msg::BadgeDetected)
+    } else {
+        t(Msg::BadgeFallback)
+    };
+    match get() {
+        Lang::En => format!("  {}. {} [{}] - {} site(s)", index, name, badge, sites),
+        Lang::Tr => format!("  {}. {} [{}] - {} site", index, name, badge, sites),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn plain_site_line(
+    host: &str,
+    family: &str,
+    status: &str,
+    strategy: &str,
+    learned: &str,
+    verified: &str,
+    successes: u32,
+    trials: u32,
+) -> String {
+    let host = sanitize_line(host);
+    let family = sanitize_line(family);
+    let status = sanitize_line(status);
+    let strategy = sanitize_line(strategy);
+    let learned = sanitize_line(learned);
+    let verified = sanitize_line(verified);
+    match get() {
+        Lang::En => format!(
+            "  {host} [{family}]  status={status}  strategy={strategy}  learned={learned}  verified={verified}  ok/trials={successes}/{trials}"
+        ),
+        Lang::Tr => format!(
+            "  {host} [{family}]  durum={status}  strateji={strategy}  öğrenme={learned}  doğrulama={verified}  ok/deneme={successes}/{trials}"
+        ),
+    }
+}
+
+pub fn age_label(unix: u64, now: u64) -> String {
+    if unix == 0 {
+        return match get() {
+            Lang::En => "not recorded".to_string(),
+            Lang::Tr => "kayıtlı değil".to_string(),
+        };
+    }
+    let age = now.saturating_sub(unix);
+    match get() {
+        Lang::En => {
+            if age < 60 {
+                format!("{age}s ago")
+            } else if age < 3_600 {
+                format!("{}m ago", age / 60)
+            } else if age < 86_400 {
+                format!("{}h {}m ago", age / 3_600, (age % 3_600) / 60)
+            } else {
+                format!("{}d ago", age / 86_400)
+            }
+        }
+        Lang::Tr => {
+            if age < 60 {
+                format!("{age} sn önce")
+            } else if age < 3_600 {
+                format!("{} dk önce", age / 60)
+            } else if age < 86_400 {
+                format!("{} sa {} dk önce", age / 3_600, (age % 3_600) / 60)
+            } else {
+                format!("{} gün önce", age / 86_400)
+            }
+        }
+    }
+}
+
+pub fn learned_via_label(via: &bosphorus_core::LearnedVia) -> String {
+    use bosphorus_core::LearnedVia;
+    match get() {
+        Lang::En => sanitize_line(&via.describe()),
+        Lang::Tr => match via {
+            LearnedVia::GridSweep => "ızgara taraması".to_string(),
+            LearnedVia::Seed { tier } => match tier.as_str() {
+                "parent_inherited" => "tohum: üst alan".to_string(),
+                "domain_sibling" => "tohum: kardeş alan".to_string(),
+                "house_strategy" => "tohum: ortak strateji".to_string(),
+                "session_evidence" => "tohum: oturum kanıtı".to_string(),
+                "isp_pool" => "tohum: ISS havuzu".to_string(),
+                other => format!("tohum: {}", sanitize_line(other)),
+            },
+            LearnedVia::Inherited { parent } => format!("devralındı: {}", sanitize_line(parent)),
+            LearnedVia::Forced => "zorlanmış strateji".to_string(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_catalog_has_both_languages_for_every_message() {
+        let all = [
+            Msg::HeaderConnecting,
+            Msg::HeaderLiveService,
+            Msg::HeaderLiveEngine,
+            Msg::HeaderElevationNeeded,
+            Msg::HeaderSavedProfiles,
+            Msg::ModeForced,
+            Msg::ModeAuto,
+            Msg::NoticeConnecting,
+            Msg::NoticeNoLiveEngine,
+            Msg::NoticeLiveLogs,
+            Msg::TerminalTooSmall,
+            Msg::SidebarTitle,
+            Msg::NoIspTitle,
+            Msg::NoIspHelp,
+            Msg::BadgeDetected,
+            Msg::BadgeFallback,
+            Msg::ProfilesTitle,
+            Msg::NoDataTitle,
+            Msg::NoDataHelp,
+            Msg::ProfileStoresTitle,
+            Msg::OverviewTitle,
+            Msg::DetectedLabel,
+            Msg::NetworkFallbackLabel,
+            Msg::LookupDisabledDetail,
+            Msg::LookupFailedDetail,
+            Msg::NetworkFingerprintDetail,
+            Msg::ProfileNotWritten,
+            Msg::LiveSuffix,
+            Msg::SitesTitle,
+            Msg::NoSitesTitle,
+            Msg::NoSitesHelp,
+            Msg::NoSitesHint,
+            Msg::ColHost,
+            Msg::ColStatus,
+            Msg::ColStrategy,
+            Msg::ColLearned,
+            Msg::ColVerified,
+            Msg::ColOkTrial,
+            Msg::LogsScopeAll,
+            Msg::NoRuntimeLogs,
+            Msg::NoSiteLogs,
+            Msg::LogsNeedElevation,
+            Msg::NoLiveLogs,
+            Msg::FooterKeys,
+            Msg::HelpTitle,
+            Msg::HelpSectionNavigation,
+            Msg::HelpMove,
+            Msg::HelpTab,
+            Msg::HelpEnter,
+            Msg::HelpEsc,
+            Msg::HelpPage,
+            Msg::HelpMouse,
+            Msg::HelpSectionActions,
+            Msg::HelpLogs,
+            Msg::HelpElevate,
+            Msg::HelpRefresh,
+            Msg::HelpQuit,
+            Msg::HelpSectionNotes,
+            Msg::HelpNoteLabels,
+            Msg::HelpNoteFallback,
+            Msg::HelpNoteOldProfiles,
+            Msg::HelpClose,
+            Msg::PlainNoIsps,
+            Msg::PlainIspsTitle,
+            Msg::PlainProfileFiles,
+            Msg::PlainSitesTitle,
+            Msg::PlainNoSites,
+            Msg::PlainLogsTitle,
+            Msg::PlainSelectPrompt,
+            Msg::PlainContinuePrompt,
+            Msg::MenuFooter,
+            Msg::PlainLiveService,
+            Msg::PlainLiveEngine,
+            Msg::PlainConnecting,
+            Msg::PlainElevationNeeded,
+            Msg::PlainSavedProfiles,
+            Msg::StoreUser,
+            Msg::StoreService,
+            Msg::StoreCustom,
+            Msg::StrategyPassthrough,
+            Msg::LearnedNotBlocked,
+            Msg::LearnedUnknown,
+            Msg::StatusProbing,
+            Msg::StatusDiscovering,
+            Msg::StatusExhausted,
+            Msg::StatusActivePassthrough,
+            Msg::StatusActive,
+            Msg::StatusProbation,
+            Msg::SourceEncryptedDns,
+        ];
+        for msg in all {
+            assert!(!text(Lang::En, msg).is_empty(), "{msg:?} En empty");
+            assert!(!text(Lang::Tr, msg).is_empty(), "{msg:?} Tr empty");
+            assert_ne!(
+                text(Lang::En, msg),
+                text(Lang::Tr, msg),
+                "{msg:?} untranslated"
+            );
+        }
+    }
+
+    #[test]
+    fn language_parse_and_code_round_trip() {
+        assert_eq!(parse("tr"), Some(Lang::Tr));
+        assert_eq!(parse("EN"), Some(Lang::En));
+        assert_eq!(parse("de"), None);
+        assert_eq!(lang_code(Lang::Tr), "tr");
+        assert_eq!(lang_code(Lang::En), "en");
+    }
+
+    #[test]
+    fn parameterized_helpers_sanitize_hostile_values() {
+        let hostile = "\x1b[31mEVIL\x1b[0m\u{202e}";
+        for line in [
+            connection_service_elevation(hostile),
+            connection_service_unreachable(hostile),
+            connection_no_engine(hostile),
+            connection_lost(hostile),
+            connection_access_denied(hostile),
+            logs_scope_site(hostile),
+            plain_isp_line(hostile),
+            plain_source_line(hostile),
+            plain_asn_line(hostile),
+            plain_site_line(hostile, hostile, hostile, hostile, hostile, hostile, 1, 2),
+            store_access_line(hostile, hostile, 1),
+            store_unavailable_line(hostile, hostile, hostile),
+            meta_source(hostile),
+            meta_asn(hostile),
+            meta_public_ip(hostile),
+            display_label_network_at(hostile),
+            display_label_network_short(hostile),
+            version_line(hostile, hostile),
+            plain_version_line(Some(hostile), hostile),
+        ] {
+            assert!(line.contains("EVIL"), "{line:?}");
+            assert!(!line.contains('\x1b'), "{line:?}");
+            assert!(!line.contains('\u{202e}'), "{line:?}");
+        }
+    }
+}

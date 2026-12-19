@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use bosphorus_core::{LearnedVia, NetPhase};
 
+use crate::i18n::{self, Msg};
 use crate::profiles::{
     display_label, fallback_label, split_target_key, NetworkMeta, ProfileRecord, StoreScan,
 };
 use crate::snapshot::{RuntimeSnapshot, TargetSnapshot};
-use crate::util::format_age;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveSource {
@@ -20,8 +20,8 @@ pub enum LiveSource {
 impl LiveSource {
     pub fn label(self) -> &'static str {
         match self {
-            LiveSource::Service => "LIVE SERVICE",
-            LiveSource::Engine => "LIVE ENGINE",
+            LiveSource::Service => i18n::t(Msg::HeaderLiveService),
+            LiveSource::Engine => i18n::t(Msg::HeaderLiveEngine),
         }
     }
 }
@@ -80,53 +80,47 @@ impl SiteView {
     pub fn strategy_label(&self) -> String {
         match &self.active_strategy {
             Some(s) => s.clone(),
-            None if self.active_is_passthrough => "passthrough (no strategy)".to_string(),
+            None if self.active_is_passthrough => i18n::t(Msg::StrategyPassthrough).to_string(),
             None => "-".to_string(),
         }
     }
 
     pub fn learned_label(&self) -> String {
         match &self.learned_via {
-            Some(v) => v.describe(),
-            None if self.active_is_passthrough => "not blocked".to_string(),
-            None => "unknown (older profile)".to_string(),
+            Some(v) => i18n::learned_via_label(v),
+            None if self.active_is_passthrough => i18n::t(Msg::LearnedNotBlocked).to_string(),
+            None => i18n::t(Msg::LearnedUnknown).to_string(),
         }
     }
 
     pub fn status_label(&self) -> String {
         let base = match self.phase {
-            NetPhase::Probe => "probing".to_string(),
+            NetPhase::Probe => i18n::t(Msg::StatusProbing).to_string(),
             NetPhase::Discover => {
                 if self.total > 0 {
-                    format!("discovering {}/{}", self.tried, self.total)
+                    i18n::status_discovering_progress(self.tried, self.total)
                 } else {
-                    "discovering".to_string()
+                    i18n::t(Msg::StatusDiscovering).to_string()
                 }
             }
-            NetPhase::Active if self.active_is_passthrough => "active (passthrough)".to_string(),
-            NetPhase::Active => "active".to_string(),
-            NetPhase::Exhausted => "exhausted".to_string(),
+            NetPhase::Active if self.active_is_passthrough => {
+                i18n::t(Msg::StatusActivePassthrough).to_string()
+            }
+            NetPhase::Active => i18n::t(Msg::StatusActive).to_string(),
+            NetPhase::Exhausted => i18n::t(Msg::StatusExhausted).to_string(),
         };
         let mut extras = Vec::new();
         if self.probation {
-            extras.push("probation".to_string());
+            extras.push(i18n::t(Msg::StatusProbation).to_string());
         }
         if self.consecutive_failure > 0 {
-            extras.push(format!("failure {}", self.consecutive_failure));
+            extras.push(i18n::status_failure(self.consecutive_failure));
         }
-        if extras.is_empty() {
-            base
-        } else {
-            format!("{base} ({})", extras.join(", "))
-        }
+        i18n::status_combine(&base, &extras)
     }
 
     pub fn verified_label(&self, now: u64) -> String {
-        if self.last_verified_unix == 0 {
-            "not recorded".to_string()
-        } else {
-            format_age(self.last_verified_unix, now)
-        }
+        i18n::age_label(self.last_verified_unix, now)
     }
 
     pub fn is_attention(&self) -> bool {
@@ -339,9 +333,10 @@ pub fn build_view(scans: &[StoreScan], snapshot: Option<&RuntimeSnapshot>) -> Vi
                 }
             }
             if net.stores.is_empty() {
-                net.stores.push(match snap.hello.service_mode {
-                    true => "service store (live IPC)".to_string(),
-                    false => "user store (live IPC)".to_string(),
+                net.stores.push(if snap.hello.service_mode {
+                    i18n::service_store_live()
+                } else {
+                    i18n::user_store_live()
                 });
             }
         } else if !key.is_empty() {
@@ -357,11 +352,11 @@ pub fn build_view(scans: &[StoreScan], snapshot: Option<&RuntimeSnapshot>) -> Vi
             let profile_path = snap
                 .profile_path
                 .clone()
-                .unwrap_or_else(|| "(profile not written yet)".to_string());
+                .unwrap_or_else(i18n::profile_path_not_written);
             let store = if snap.hello.service_mode {
-                "service store (live IPC)".to_string()
+                i18n::service_store_live()
             } else {
-                "user store (live IPC)".to_string()
+                i18n::user_store_live()
             };
             by_key.insert(
                 key.clone(),
@@ -485,22 +480,19 @@ pub fn store_access_lines(scans: &[StoreScan]) -> Vec<String> {
     scans
         .iter()
         .map(|scan| match (&scan.error, scan.accessible) {
-            (_, true) => format!(
-                "{}: {} ({} profile(s))",
+            (_, true) => i18n::store_access_line(
                 scan.spec.kind.label(),
-                scan.spec.dir.display(),
-                scan.records.len()
+                &scan.spec.dir.display().to_string(),
+                scan.records.len(),
             ),
-            (Some(err), false) => format!(
-                "{}: {} - unavailable: {}",
+            (Some(err), false) => i18n::store_unavailable_line(
                 scan.spec.kind.label(),
-                scan.spec.dir.display(),
-                err
+                &scan.spec.dir.display().to_string(),
+                err,
             ),
-            (None, false) => format!(
-                "{}: {} - not created yet",
+            (None, false) => i18n::store_not_created_line(
                 scan.spec.kind.label(),
-                scan.spec.dir.display()
+                &scan.spec.dir.display().to_string(),
             ),
         })
         .collect()

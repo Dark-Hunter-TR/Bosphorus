@@ -21,16 +21,18 @@ use crossterm::terminal::{
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::symbols::border as border_symbols;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 
+use crate::i18n::{self, Msg};
 use crate::ipc::{self, IpcError};
 use crate::paths::stores_with_override;
 use crate::profiles::scan_stores;
-use crate::util::{format_unix_utc, mask_ip_str, mask_public_ips_in_text, now_unix};
+use crate::theme::DARK;
+use crate::util::{format_unix_utc, mask_ip_str, mask_public_ips_in_text, now_unix, sanitize_line};
 use crate::view::{
     build_view, store_access_lines, ConnectionState, ConnectionView, IspView, LiveSource, SiteView,
     ViewData,
@@ -160,13 +162,9 @@ fn try_connect(service_installed: bool) -> Result<LiveConn, ConnectionView> {
             }
             Err(IpcError::AccessDenied(msg)) => {
                 let mut c = base;
-                c.state = ConnectionState::ElevationNeeded(format!(
-                    "Service IPC requires elevation ({msg}). Showing accessible profile stores; press E to request elevation."
-                ));
-                c.notice = Some(
-                    "Service live data is unavailable until connected with Administrator/root rights."
-                        .to_string(),
-                );
+                c.state =
+                    ConnectionState::ElevationNeeded(i18n::connection_service_elevation(&msg));
+                c.notice = Some(i18n::connection_service_notice());
                 return Err(c);
             }
             Err(other) => {
@@ -182,23 +180,15 @@ fn try_connect(service_installed: bool) -> Result<LiveConn, ConnectionView> {
         }),
         Err(IpcError::AccessDenied(msg)) => {
             let mut c = base;
-            c.state = ConnectionState::ElevationNeeded(format!(
-                "Live engine IPC requires permission ({msg}). Showing accessible profile stores."
-            ));
+            c.state = ConnectionState::ElevationNeeded(i18n::connection_engine_permission(&msg));
             Err(c)
         }
         Err(other) => {
             let mut c = base;
             let msg = if service_installed {
-                format!(
-                    "Service IPC is not reachable and no interactive engine is running ({}). Showing saved profiles from accessible stores.",
-                    other
-                )
+                i18n::connection_service_unreachable(&other.to_string())
             } else {
-                format!(
-                    "No live engine IPC found ({}). Showing saved profiles from accessible stores.",
-                    other
-                )
+                i18n::connection_no_engine(&other.to_string())
             };
             c.state = ConnectionState::FilesOnly(msg.clone());
             c.notice = Some(msg);
@@ -271,22 +261,15 @@ fn worker_loop(shared: Arc<Shared>, stores: Vec<crate::paths::StoreSpec>) {
                     last_log_site = None;
                     next_connect = Instant::now() + RECONNECT_INTERVAL;
                     let mut view = ConnectionView {
-                        state: ConnectionState::FilesOnly(format!(
-                            "Live IPC connection lost ({}). Showing saved profiles.",
-                            err
-                        )),
+                        state: ConnectionState::FilesOnly(i18n::connection_lost(&err.to_string())),
                         service_installed,
                         elevated,
-                        notice: Some(format!(
-                            "Live IPC connection lost ({}). Retrying in the background.",
-                            err
-                        )),
+                        notice: Some(i18n::connection_lost_retry(&err.to_string())),
                     };
                     if matches!(err, IpcError::AccessDenied(_)) {
-                        view.state = ConnectionState::ElevationNeeded(format!(
-                            "Live IPC access denied ({}). Showing accessible profile stores; press E to request elevation.",
-                            err
-                        ));
+                        view.state = ConnectionState::ElevationNeeded(
+                            i18n::connection_access_denied(&err.to_string()),
+                        );
                     }
                     connection = view;
                 }
@@ -360,33 +343,6 @@ struct Hit {
     kind: HitKind,
 }
 
-#[derive(Clone, Copy)]
-struct Theme {
-    bg: Color,
-    panel: Color,
-    panel_alt: Color,
-    border: Color,
-    accent: Color,
-    green: Color,
-    amber: Color,
-    red: Color,
-    text: Color,
-    muted: Color,
-}
-
-const DARK: Theme = Theme {
-    bg: Color::Rgb(9, 12, 18),
-    panel: Color::Rgb(17, 22, 32),
-    panel_alt: Color::Rgb(24, 31, 45),
-    border: Color::Rgb(51, 65, 85),
-    accent: Color::Rgb(56, 189, 248),
-    green: Color::Rgb(52, 211, 153),
-    amber: Color::Rgb(251, 191, 36),
-    red: Color::Rgb(248, 113, 113),
-    text: Color::Rgb(226, 232, 240),
-    muted: Color::Rgb(148, 163, 184),
-};
-
 pub struct App {
     shared: Arc<Shared>,
     opts: TuiOptions,
@@ -438,20 +394,7 @@ impl App {
     }
 
     fn border_set(&self) -> border_symbols::Set {
-        if self.ascii {
-            border_symbols::Set {
-                top_left: "+",
-                top_right: "+",
-                bottom_left: "+",
-                bottom_right: "+",
-                vertical_left: "|",
-                vertical_right: "|",
-                horizontal_top: "-",
-                horizontal_bottom: "-",
-            }
-        } else {
-            border_symbols::ROUNDED
-        }
+        DARK.border_set(self.ascii)
     }
 
     fn sync_desired(&self) {
@@ -473,18 +416,13 @@ impl App {
 
     fn attempt_elevate(&mut self) {
         let Some(callback) = &self.opts.request_elevation else {
-            self.flash = Some(
-                "Restart this command with Administrator/root rights to connect to service IPC."
-                    .to_string(),
-            );
+            self.flash = Some(i18n::flash_need_admin());
             return;
         };
         if callback() {
             self.exit = true;
         } else {
-            self.flash = Some(
-                "Elevation declined; continuing with the user-level profile store.".to_string(),
-            );
+            self.flash = Some(i18n::flash_elevation_declined());
         }
     }
 
@@ -576,7 +514,7 @@ impl App {
             KeyCode::Char('E') | KeyCode::Char('e') => self.attempt_elevate(),
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 self.shared.force_scan.store(true, Ordering::SeqCst);
-                self.flash = Some("Refreshing profile stores...".to_string());
+                self.flash = Some(i18n::flash_refreshing());
             }
             KeyCode::Char('i') | KeyCode::Char('I') => self.focus = Focus::Isps,
             KeyCode::Char('s') | KeyCode::Char('S') | KeyCode::Char('t') | KeyCode::Char('T') => {
@@ -753,11 +691,8 @@ impl App {
                         .fg(DARK.accent)
                         .add_modifier(Modifier::BOLD),
                 )),
-                Line::from("Terminal too small."),
-                Line::from(format!(
-                    "Current {}x{}; minimum 64x18. Resize or press q to quit.",
-                    area.width, area.height
-                )),
+                Line::from(i18n::t(Msg::TerminalTooSmall)),
+                Line::from(i18n::terminal_too_small_detail(area.width, area.height)),
             ]);
             frame.render_widget(
                 Paragraph::new(msg)
@@ -830,7 +765,7 @@ impl App {
             ),
             Span::raw(" "),
             Span::styled(
-                format!("v{app_version}  core {core_version}"),
+                i18n::version_line(&app_version, &core_version),
                 Style::default().fg(DARK.muted),
             ),
         ]);
@@ -845,22 +780,26 @@ impl App {
         );
 
         let (badge, badge_style) = match &conn.state {
-            ConnectionState::Connecting => {
-                (" CONNECTING ", Style::default().fg(DARK.bg).bg(DARK.muted))
-            }
+            ConnectionState::Connecting => (
+                format!(" {} ", i18n::t(Msg::HeaderConnecting)),
+                Style::default().fg(DARK.bg).bg(DARK.muted),
+            ),
             ConnectionState::Live(src) => (
-                match src {
-                    LiveSource::Service => " LIVE SERVICE ",
-                    LiveSource::Engine => " LIVE ENGINE ",
-                },
+                format!(
+                    " {} ",
+                    match src {
+                        LiveSource::Service => i18n::t(Msg::HeaderLiveService),
+                        LiveSource::Engine => i18n::t(Msg::HeaderLiveEngine),
+                    }
+                ),
                 Style::default().fg(DARK.bg).bg(DARK.green),
             ),
             ConnectionState::ElevationNeeded(_) => (
-                " ELEVATION NEEDED ",
+                format!(" {} ", i18n::t(Msg::HeaderElevationNeeded)),
                 Style::default().fg(DARK.bg).bg(DARK.amber),
             ),
             ConnectionState::FilesOnly(_) => (
-                " SAVED PROFILES ",
+                format!(" {} ", i18n::t(Msg::HeaderSavedProfiles)),
                 Style::default().fg(DARK.bg).bg(DARK.amber),
             ),
         };
@@ -900,29 +839,30 @@ impl App {
                     )
                 })
                 .count();
-            let dns = format!(
-                "DNS {}q/{}fix",
-                snap.stats.dns_queries, snap.stats.dns_rewritten
-            );
+            let dns = i18n::header_dns_summary(snap.stats.dns_queries, snap.stats.dns_rewritten);
             let notice = self
                 .flash
                 .as_deref()
                 .or(conn.notice.as_deref())
                 .unwrap_or("");
             if notice.is_empty() {
-                format!(
-                    " packets {}  flows {}/{}  targets {} active, {} working  {}  mode {}  QUIC {}",
+                let mode = if snap.config.forced {
+                    i18n::t(Msg::ModeForced)
+                } else {
+                    i18n::t(Msg::ModeAuto)
+                };
+                i18n::header_stats_line(
                     snap.stats.packets,
                     snap.stats.flows,
                     snap.stats.flow_cap,
                     active,
                     working,
-                    dns,
-                    if snap.config.forced { "forced" } else { "auto" },
-                    snap.config.quic
+                    &dns,
+                    mode,
+                    &snap.config.quic,
                 )
             } else {
-                format!(" {notice}")
+                format!(" {}", sanitize_line(notice))
             }
         } else {
             let notice = self
@@ -931,15 +871,16 @@ impl App {
                 .or_else(|| match &conn.state {
                     ConnectionState::ElevationNeeded(msg) => Some(msg.clone()),
                     ConnectionState::FilesOnly(msg) => Some(msg.clone()),
-                    ConnectionState::Connecting => Some("Connecting to engine IPC...".to_string()),
+                    ConnectionState::Connecting => Some(i18n::t(Msg::NoticeConnecting).to_string()),
                     ConnectionState::Live(_) => None,
                 })
                 .or_else(|| conn.notice.clone())
-                .unwrap_or_else(|| "No live engine. Profile viewer only.".to_string());
+                .unwrap_or_else(|| i18n::t(Msg::NoticeNoLiveEngine).to_string());
+            let notice = sanitize_line(&notice);
             let log_hint = if logs.is_empty() {
-                ""
+                String::new()
             } else {
-                "  live logs available"
+                format!("  {}", i18n::t(Msg::NoticeLiveLogs))
             };
             format!(" {notice}{log_hint}")
         };
@@ -968,7 +909,7 @@ impl App {
             .border_style(Style::default().fg(if focused { DARK.accent } else { DARK.border }))
             .style(Style::default().bg(DARK.panel).fg(DARK.text))
             .title(Span::styled(
-                format!(" {title} "),
+                format!(" {} ", sanitize_line(title)),
                 Style::default()
                     .fg(if focused { DARK.accent } else { DARK.text })
                     .add_modifier(Modifier::BOLD),
@@ -977,23 +918,23 @@ impl App {
 
     fn draw_sidebar(&mut self, frame: &mut Frame, area: Rect, view: &ViewData) {
         let focused = self.focus == Focus::Isps && !self.help;
-        let block = self.block("ISPs & Networks", focused);
+        let block = self.block(i18n::t(Msg::SidebarTitle), focused);
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if view.isps.is_empty() {
             let lines = vec![
                 Line::from(Span::styled(
-                    "No ISP profiles yet",
+                    i18n::t(Msg::NoIspTitle),
                     Style::default().fg(DARK.text).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "Run the engine or service and browse a blocked site; learned networks appear here.",
+                    i18n::t(Msg::NoIspHelp),
                     Style::default().fg(DARK.muted),
                 )),
                 Line::from(""),
                 Line::from(Span::styled(
-                    format!("Stores scanned: {}", view.stores.len()),
+                    i18n::stores_scanned(view.stores.len()),
                     Style::default().fg(DARK.muted),
                 )),
             ];
@@ -1031,13 +972,18 @@ impl App {
                 Style::default().fg(DARK.text).bg(DARK.panel)
             };
             let marker = if selected { ">" } else { " " };
-            let badge = if isp.detected { "detected" } else { "fallback" };
+            let badge = if isp.detected {
+                i18n::t(Msg::BadgeDetected)
+            } else {
+                i18n::t(Msg::BadgeFallback)
+            };
             let badge_color = if isp.detected { DARK.green } else { DARK.amber };
+            let name = sanitize_line(&isp.name);
             let line1 = Line::from(vec![
                 Span::styled(
                     format!(
                         "{marker} {}",
-                        truncate(&isp.name, inner.width.saturating_sub(2) as usize)
+                        truncate(&name, inner.width.saturating_sub(2) as usize)
                     ),
                     style,
                 ),
@@ -1051,10 +997,8 @@ impl App {
             ]);
             let line2 = Line::from(Span::styled(
                 format!(
-                    "  {} site(s)  {} active  {} net",
-                    isp.site_count(),
-                    isp.active_count(),
-                    isp.networks.len()
+                    "  {}",
+                    i18n::sidebar_counts(isp.site_count(), isp.active_count(), isp.networks.len())
                 ),
                 Style::default()
                     .fg(DARK.muted)
@@ -1080,20 +1024,21 @@ impl App {
         logs: &[String],
     ) {
         let Some(isp) = view.isps.get(self.selected_isp) else {
-            let block = self.block("Profiles", false);
+            let block = self.block(i18n::t(Msg::ProfilesTitle), false);
             let inner = block.inner(area);
             frame.render_widget(block, area);
             let mut lines = vec![
                 Line::from(Span::styled(
-                    "No ISP profile data available",
+                    i18n::t(Msg::NoDataTitle),
                     Style::default().fg(DARK.text).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(""),
-                Line::from(
-                    "Bosphorus stores one discovery profile per network. Once the engine learns a working strategy, the network and its per-site results appear here.",
-                ),
+                Line::from(i18n::t(Msg::NoDataHelp)),
                 Line::from(""),
-                Line::from(Span::styled("Profile stores:", Style::default().fg(DARK.accent))),
+                Line::from(Span::styled(
+                    i18n::t(Msg::ProfileStoresTitle),
+                    Style::default().fg(DARK.accent),
+                )),
             ];
             for line in store_access_lines(&view.stores) {
                 lines.push(Line::from(line));
@@ -1101,7 +1046,7 @@ impl App {
             if let ConnectionState::ElevationNeeded(msg) = &conn.state {
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled(
-                    msg.clone(),
+                    sanitize_line(msg),
                     Style::default().fg(DARK.amber),
                 )));
             }
@@ -1131,28 +1076,28 @@ impl App {
     }
 
     fn draw_info(&self, frame: &mut Frame, area: Rect, isp: &IspView, view: &ViewData) {
-        let block = self.block("ISP overview", false);
+        let block = self.block(i18n::t(Msg::OverviewTitle), false);
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let mut lines: Vec<Line> = Vec::new();
         lines.push(Line::from(vec![
             Span::styled(
-                isp.name.clone(),
+                sanitize_line(&isp.name),
                 Style::default().fg(DARK.text).add_modifier(Modifier::BOLD),
             ),
             Span::raw("  "),
             Span::styled(
                 if isp.detected {
-                    "detected label"
+                    i18n::t(Msg::DetectedLabel)
                 } else {
-                    "network fallback"
+                    i18n::t(Msg::NetworkFallbackLabel)
                 },
                 Style::default().fg(if isp.detected { DARK.green } else { DARK.amber }),
             ),
         ]));
-        let mut meta_bits = vec![format!("source: {}", isp.source)];
+        let mut meta_bits = vec![i18n::meta_source(&isp.source)];
         if let Some(asn) = &isp.asn {
-            meta_bits.push(format!("ASN: {asn}"));
+            meta_bits.push(i18n::meta_asn(asn));
         }
         if let Some(ip) = &isp.public_ip {
             let shown = if self.opts.mask_public_ip {
@@ -1160,13 +1105,10 @@ impl App {
             } else {
                 ip.clone()
             };
-            meta_bits.push(format!("public IP: {shown}"));
+            meta_bits.push(i18n::meta_public_ip(&shown));
         }
         if isp.detected_at_unix > 0 {
-            meta_bits.push(format!(
-                "detected: {}",
-                format_unix_utc(isp.detected_at_unix)
-            ));
+            meta_bits.push(i18n::meta_detected(&format_unix_utc(isp.detected_at_unix)));
         }
         lines.push(Line::from(Span::styled(
             meta_bits.join("  |  "),
@@ -1178,11 +1120,15 @@ impl App {
                 .iter()
                 .filter_map(|n| n.meta.as_ref())
                 .find_map(|m| match m.lookup.as_str() {
-                    "failed" => m.lookup_error.clone(),
-                    "disabled" => Some("display-label lookup disabled by setting/flag".to_string()),
+                    "failed" => m
+                        .lookup_error
+                        .as_deref()
+                        .map(sanitize_line)
+                        .or_else(|| Some(i18n::t(Msg::LookupFailedDetail).to_string())),
+                    "disabled" => Some(i18n::t(Msg::LookupDisabledDetail).to_string()),
                     _ => None,
                 })
-                .unwrap_or_else(|| "display label comes from the network fingerprint".to_string());
+                .unwrap_or_else(|| i18n::t(Msg::NetworkFingerprintDetail).to_string());
             lines.push(Line::from(Span::styled(
                 format!("  {detail}"),
                 Style::default().fg(DARK.amber),
@@ -1190,26 +1136,34 @@ impl App {
         }
         for net in isp.networks.iter().take(3) {
             let paths = if net.profile_paths.is_empty() {
-                "(profile file not written yet)".to_string()
+                i18n::t(Msg::ProfileNotWritten).to_string()
             } else {
-                net.profile_paths.join("  |  ")
+                sanitize_line(&net.profile_paths.join("  |  "))
             };
             lines.push(Line::from(vec![
-                Span::styled("profile ", Style::default().fg(DARK.muted)),
+                Span::styled(i18n::meta_profile_label(), Style::default().fg(DARK.muted)),
                 Span::styled(
-                    format!("[{}]", net.net_key),
+                    format!("[{}]", sanitize_line(&net.net_key)),
                     Style::default().fg(DARK.accent),
                 ),
                 Span::raw(" "),
                 Span::styled(
-                    format!("{}{}", paths, if net.live { "  (live)" } else { "" }),
+                    format!(
+                        "{}{}",
+                        paths,
+                        if net.live {
+                            format!("  {}", i18n::t(Msg::LiveSuffix))
+                        } else {
+                            String::new()
+                        }
+                    ),
                     Style::default().fg(DARK.text),
                 ),
             ]));
         }
         if isp.networks.len() > 3 {
             lines.push(Line::from(Span::styled(
-                format!("  +{} more network profile(s)", isp.networks.len() - 3),
+                format!("  {}", i18n::more_networks(isp.networks.len() - 3)),
                 Style::default().fg(DARK.muted),
             )));
         }
@@ -1217,7 +1171,7 @@ impl App {
             let stores = store_access_lines(&view.stores);
             if let Some(last) = stores.last() {
                 lines.push(Line::from(Span::styled(
-                    format!("stores: {last}"),
+                    i18n::meta_stores(last),
                     Style::default().fg(DARK.muted),
                 )));
             }
@@ -1231,7 +1185,7 @@ impl App {
     fn draw_sites(&mut self, frame: &mut Frame, area: Rect, isp: &IspView, _view: &ViewData) {
         let focused = self.focus == Focus::Sites && !self.help;
         let sites = flatten_sites(isp);
-        let block = self.block(&format!("Sites  ({} learned)", sites.len()), focused);
+        let block = self.block(&i18n::sites_learned(sites.len()), focused);
         let inner = block.inner(area);
         frame.render_widget(block, area);
         self.last_sites_rect = area;
@@ -1242,16 +1196,14 @@ impl App {
         if sites.is_empty() {
             let lines = vec![
                 Line::from(Span::styled(
-                    "No sites learned yet for this ISP.",
+                    i18n::t(Msg::NoSitesTitle),
                     Style::default().fg(DARK.text).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(""),
-                Line::from(
-                    "Browse a blocked site through this network. Bosphorus probes it, finds a working strategy and records the result here.",
-                ),
+                Line::from(i18n::t(Msg::NoSitesHelp)),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "Profile files for this ISP are listed above.",
+                    i18n::t(Msg::NoSitesHint),
                     Style::default().fg(DARK.muted),
                 )),
             ];
@@ -1285,12 +1237,12 @@ impl App {
         let header = Line::from(Span::styled(
             format!(
                 "{} {} {} {} {} {}",
-                pad_col("HOST", host_w),
-                pad_col("STATUS", status_w),
-                pad_col("STRATEGY", strategy_w),
-                pad_col("LEARNED", learned_w),
-                pad_col("VERIFIED", verified_w),
-                pad_col("OK/TRIAL", succ_w),
+                pad_col(i18n::t(Msg::ColHost), host_w),
+                pad_col(i18n::t(Msg::ColStatus), status_w),
+                pad_col(i18n::t(Msg::ColStrategy), strategy_w),
+                pad_col(i18n::t(Msg::ColLearned), learned_w),
+                pad_col(i18n::t(Msg::ColVerified), verified_w),
+                pad_col(i18n::t(Msg::ColOkTrial), succ_w),
             ),
             Style::default().fg(DARK.muted).add_modifier(Modifier::BOLD),
         ));
@@ -1340,26 +1292,31 @@ impl App {
                 site.host,
                 if site.family == "IPv6" { " v6" } else { "" }
             );
+            let host_label = sanitize_line(&host_label);
+            let status_text = sanitize_line(&site.status_label());
+            let strategy_text = sanitize_line(&site.strategy_label());
+            let learned_text = sanitize_line(&site.learned_label());
+            let verified_text = sanitize_line(&site.verified_label(now));
             let line = Line::from(vec![
                 Span::styled(pad_col(truncate(&host_label, host_w), host_w), base),
                 Span::styled(
-                    pad_col(truncate(&site.status_label(), status_w), status_w),
+                    pad_col(truncate(&status_text, status_w), status_w),
                     Style::default()
                         .fg(status_color)
                         .bg(base.bg.unwrap_or(DARK.panel)),
                 ),
                 Span::styled(
-                    pad_col(truncate(&site.strategy_label(), strategy_w), strategy_w),
+                    pad_col(truncate(&strategy_text, strategy_w), strategy_w),
                     base,
                 ),
                 Span::styled(
-                    pad_col(truncate(&site.learned_label(), learned_w), learned_w),
+                    pad_col(truncate(&learned_text, learned_w), learned_w),
                     Style::default()
                         .fg(DARK.muted)
                         .bg(base.bg.unwrap_or(DARK.panel)),
                 ),
                 Span::styled(
-                    pad_col(truncate(&site.verified_label(now), verified_w), verified_w),
+                    pad_col(truncate(&verified_text, verified_w), verified_w),
                     Style::default()
                         .fg(DARK.muted)
                         .bg(base.bg.unwrap_or(DARK.panel)),
@@ -1381,11 +1338,10 @@ impl App {
             }
         }
         if sites.len() > row_count && row_count > 0 {
-            let scroll_hint = format!(
-                " {}-{} of {} ",
+            let scroll_hint = i18n::site_range(
                 self.site_scroll + 1,
                 (self.site_scroll + row_count).min(sites.len()),
-                sites.len()
+                sites.len(),
             );
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
@@ -1416,16 +1372,13 @@ impl App {
         let sites = flatten_sites(isp);
         let selected_host = sites.get(self.selected_site).map(|(_, s)| s.host.clone());
         let scope = if self.logs_all {
-            "all logs".to_string()
+            i18n::t(Msg::LogsScopeAll).to_string()
         } else if let Some(host) = &selected_host {
-            format!("site: {host}")
+            i18n::logs_scope_site(host)
         } else {
-            "all logs".to_string()
+            i18n::t(Msg::LogsScopeAll).to_string()
         };
-        let block = self.block(
-            &format!("Logs - {scope}  ({})  [a: toggle]", logs.len()),
-            focused,
-        );
+        let block = self.block(&i18n::logs_title(&scope, logs.len()), focused);
         let inner = block.inner(area);
         frame.render_widget(block, area);
         self.last_logs_rect = inner;
@@ -1437,17 +1390,13 @@ impl App {
             let msg = match &conn.state {
                 ConnectionState::Live(_) => {
                     if self.logs_all || selected_host.is_none() {
-                        "No runtime log lines yet.".to_string()
+                        i18n::t(Msg::NoRuntimeLogs).to_string()
                     } else {
-                        "No log lines for this site yet.".to_string()
+                        i18n::t(Msg::NoSiteLogs).to_string()
                     }
                 }
-                ConnectionState::ElevationNeeded(_) => {
-                    "Live logs require a service IPC connection (press E to request elevation)."
-                        .to_string()
-                }
-                _ => "No live engine logs available. Start the engine or service to stream logs."
-                    .to_string(),
+                ConnectionState::ElevationNeeded(_) => i18n::t(Msg::LogsNeedElevation).to_string(),
+                _ => i18n::t(Msg::NoLiveLogs).to_string(),
             };
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
@@ -1479,7 +1428,7 @@ impl App {
         let lines: Vec<Line> = logs[start..end]
             .iter()
             .map(|line| {
-                let display = mask_public_ips_in_text(line, &public_ips);
+                let display = sanitize_line(&mask_public_ips_in_text(line, &public_ips));
                 let lower = display.to_ascii_lowercase();
                 let color = if lower.contains("error") || lower.contains("exhausted") {
                     DARK.red
@@ -1503,7 +1452,7 @@ impl App {
     }
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
-        let hint = " Up/Down move  Tab pane  Enter open  Esc back  a logs  E elevate  r refresh  ? help  q quit ";
+        let hint = i18n::t(Msg::FooterKeys);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 truncate(hint, area.width as usize),
@@ -1529,50 +1478,43 @@ impl App {
             .border_style(Style::default().fg(DARK.accent))
             .style(Style::default().bg(DARK.panel).fg(DARK.text))
             .title(Span::styled(
-                " Keyboard & mouse ",
+                format!(" {} ", i18n::t(Msg::HelpTitle)),
                 Style::default()
                     .fg(DARK.accent)
                     .add_modifier(Modifier::BOLD),
             ));
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
+        let heading = |msg: Msg| {
+            Line::from(Span::styled(
+                i18n::t(msg),
+                Style::default()
+                    .fg(DARK.accent)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        };
         let lines = vec![
-            Line::from(Span::styled(
-                "Navigation",
-                Style::default()
-                    .fg(DARK.accent)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::from("  Up/Down or j/k     move selection / scroll logs"),
-            Line::from("  Tab / Shift-Tab    switch pane: ISPs -> Sites -> Logs"),
-            Line::from("  Enter              open ISP detail / focus next pane"),
-            Line::from("  Esc                back to ISP list"),
-            Line::from("  PgUp/PgDn Home/End move by page / jump"),
-            Line::from("  Mouse              click ISP or site row, wheel scrolls"),
+            heading(Msg::HelpSectionNavigation),
+            Line::from(i18n::t(Msg::HelpMove)),
+            Line::from(i18n::t(Msg::HelpTab)),
+            Line::from(i18n::t(Msg::HelpEnter)),
+            Line::from(i18n::t(Msg::HelpEsc)),
+            Line::from(i18n::t(Msg::HelpPage)),
+            Line::from(i18n::t(Msg::HelpMouse)),
+            Line::from(""),
+            heading(Msg::HelpSectionActions),
+            Line::from(i18n::t(Msg::HelpLogs)),
+            Line::from(i18n::t(Msg::HelpElevate)),
+            Line::from(i18n::t(Msg::HelpRefresh)),
+            Line::from(i18n::t(Msg::HelpQuit)),
+            Line::from(""),
+            heading(Msg::HelpSectionNotes),
+            Line::from(i18n::t(Msg::HelpNoteLabels)),
+            Line::from(i18n::t(Msg::HelpNoteFallback)),
+            Line::from(i18n::t(Msg::HelpNoteOldProfiles)),
             Line::from(""),
             Line::from(Span::styled(
-                "Actions",
-                Style::default()
-                    .fg(DARK.accent)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::from("  a                  logs: selected site / all logs"),
-            Line::from("  E                  request elevation for service IPC"),
-            Line::from("  r                  rescan profile stores now"),
-            Line::from("  q or Ctrl-C        quit"),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Viewer notes",
-                Style::default()
-                    .fg(DARK.accent)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::from("  Detected ISP labels are cached display metadata only."),
-            Line::from("  Fallback labels come from the network fingerprint."),
-            Line::from("  Old profiles without provenance show 'unknown'."),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Press Esc to close",
+                i18n::t(Msg::HelpClose),
                 Style::default().fg(DARK.muted),
             )),
         ];
@@ -1721,60 +1663,60 @@ fn plain_text(
     mask_public_ip: bool,
 ) -> String {
     let mut out = String::new();
+    let version = match &view.snapshot {
+        Some(s) => i18n::plain_version_line(Some(&s.hello.app_version), &s.hello.core_version),
+        None => i18n::plain_version_line(None, bosphorus_core::VERSION),
+    };
     out.push_str(&format!(
         "BOSPHORUS {}  [{}]\n",
-        view.snapshot
-            .as_ref()
-            .map(|s| format!("v{} core {}", s.hello.app_version, s.hello.core_version))
-            .unwrap_or_else(|| format!("core {}", bosphorus_core::VERSION)),
+        version,
         match &conn.state {
-            ConnectionState::Live(LiveSource::Service) => "live service",
-            ConnectionState::Live(LiveSource::Engine) => "live engine",
-            ConnectionState::Connecting => "connecting",
-            ConnectionState::ElevationNeeded(_) => "elevation needed",
-            ConnectionState::FilesOnly(_) => "saved profiles",
+            ConnectionState::Live(LiveSource::Service) => i18n::t(Msg::PlainLiveService),
+            ConnectionState::Live(LiveSource::Engine) => i18n::t(Msg::PlainLiveEngine),
+            ConnectionState::Connecting => i18n::t(Msg::PlainConnecting),
+            ConnectionState::ElevationNeeded(_) => i18n::t(Msg::PlainElevationNeeded),
+            ConnectionState::FilesOnly(_) => i18n::t(Msg::PlainSavedProfiles),
         }
     ));
     out.push_str("----------------------------------------------------------------\n");
     match &conn.state {
         ConnectionState::ElevationNeeded(msg) | ConnectionState::FilesOnly(msg) => {
-            out.push_str(&format!("NOTICE: {msg}\n"));
+            out.push_str(&format!("{}\n", i18n::plain_notice(msg)));
         }
         _ => {}
     }
     for line in store_access_lines(&view.stores) {
-        out.push_str(&format!("STORE: {line}\n"));
+        out.push_str(&format!("{}\n", i18n::plain_store(&line)));
     }
     if let Some(snap) = &view.snapshot {
         out.push_str(&format!(
-            "LIVE: packets={} flows={}/{} dns_queries={} dns_fixed={} targets={}\n",
-            snap.stats.packets,
-            snap.stats.flows,
-            snap.stats.flow_cap,
-            snap.stats.dns_queries,
-            snap.stats.dns_rewritten,
-            snap.targets.len()
+            "{}\n",
+            i18n::plain_live_line(
+                snap.stats.packets,
+                snap.stats.flows,
+                snap.stats.flow_cap,
+                snap.stats.dns_queries,
+                snap.stats.dns_rewritten,
+                snap.targets.len()
+            )
         ));
     }
     if view.isps.is_empty() {
-        out.push_str("\nNo ISP profiles found. No sites learned yet.\n");
+        out.push_str(&format!("\n{}\n", i18n::t(Msg::PlainNoIsps)));
         return out;
     }
-    out.push_str("\nISPs / networks:\n");
+    out.push_str(&format!("\n{}\n", i18n::t(Msg::PlainIspsTitle)));
     for (i, isp) in view.isps.iter().enumerate() {
         out.push_str(&format!(
-            "  {}. {} [{}] - {} site(s)\n",
-            i + 1,
-            isp.name,
-            if isp.detected { "detected" } else { "fallback" },
-            isp.site_count()
+            "{}\n",
+            i18n::plain_isp_row(i + 1, &isp.name, isp.detected, isp.site_count())
         ));
     }
     if let Some(isp) = selected.and_then(|i| view.isps.get(i)) {
-        out.push_str(&format!("\nISP: {}\n", isp.name));
-        out.push_str(&format!("Source: {}\n", isp.source));
+        out.push_str(&format!("\n{}\n", i18n::plain_isp_line(&isp.name)));
+        out.push_str(&format!("{}\n", i18n::plain_source_line(&isp.source)));
         if let Some(asn) = &isp.asn {
-            out.push_str(&format!("ASN: {asn}\n"));
+            out.push_str(&format!("{}\n", i18n::plain_asn_line(asn)));
         }
         if let Some(ip) = &isp.public_ip {
             let shown = if mask_public_ip {
@@ -1782,40 +1724,49 @@ fn plain_text(
             } else {
                 ip.clone()
             };
-            out.push_str(&format!("Public IP: {shown}\n"));
+            out.push_str(&format!("{}\n", i18n::plain_public_ip_line(&shown)));
         }
-        out.push_str("Profile files:\n");
+        out.push_str(&format!("{}\n", i18n::t(Msg::PlainProfileFiles)));
         for net in &isp.networks {
             if net.profile_paths.is_empty() {
-                out.push_str(&format!("  {} (not written yet)\n", net.net_key));
+                out.push_str(&format!(
+                    "{}\n",
+                    i18n::plain_profile_not_written(&net.net_key)
+                ));
             } else {
                 for path in &net.profile_paths {
-                    out.push_str(&format!("  {}  [{}]\n", path, net.net_key));
+                    out.push_str(&format!(
+                        "  {}  [{}]\n",
+                        sanitize_line(path),
+                        sanitize_line(&net.net_key)
+                    ));
                 }
             }
         }
         let sites = flatten_sites(isp);
         if sites.is_empty() {
-            out.push_str("\nNo sites learned yet for this ISP.\n");
+            out.push_str(&format!("\n{}\n", i18n::t(Msg::PlainNoSites)));
         } else {
-            out.push_str("\nSites:\n");
+            out.push_str(&format!("\n{}\n", i18n::t(Msg::PlainSitesTitle)));
             let now = now_unix();
             for (_, site) in sites {
                 out.push_str(&format!(
-                    "  {} [{}]  status={}  strategy={}  learned={}  verified={}  ok/trials={}/{}\n",
-                    site.host,
-                    site.family,
-                    site.status_label(),
-                    site.strategy_label(),
-                    site.learned_label(),
-                    site.verified_label(now),
-                    site.successes,
-                    site.trials
+                    "{}\n",
+                    i18n::plain_site_line(
+                        &site.host,
+                        &site.family,
+                        &site.status_label(),
+                        &site.strategy_label(),
+                        &site.learned_label(),
+                        &site.verified_label(now),
+                        site.successes,
+                        site.trials
+                    )
                 ));
             }
         }
         if !logs.is_empty() {
-            out.push_str("\nLogs:\n");
+            out.push_str(&format!("\n{}\n", i18n::t(Msg::PlainLogsTitle)));
             let public_ips = if mask_public_ip {
                 view.isps
                     .iter()
@@ -1825,7 +1776,7 @@ fn plain_text(
                 Vec::new()
             };
             for line in logs {
-                let display = mask_public_ips_in_text(line, &public_ips);
+                let display = sanitize_line(&mask_public_ips_in_text(line, &public_ips));
                 out.push_str(&format!("  {display}\n"));
             }
         }
@@ -1870,7 +1821,7 @@ fn run_plain(opts: TuiOptions) -> anyhow::Result<()> {
             "\x1b[2J\x1b[H{}",
             plain_text(&view, &conn, &logs, None, opts.mask_public_ip)
         );
-        print!("\nSelect ISP number for detail (q to quit): ");
+        print!("\n{}", i18n::t(Msg::PlainSelectPrompt));
         let _ = io::stdout().flush();
         let mut line = String::new();
         if io::stdin().read_line(&mut line).is_err() {
@@ -1899,7 +1850,7 @@ fn run_plain(opts: TuiOptions) -> anyhow::Result<()> {
                     "\x1b[2J\x1b[H{}",
                     plain_text(&view, &conn, &logs, Some(idx), opts.mask_public_ip)
                 );
-                print!("\nPress Enter to continue...");
+                print!("\n{}", i18n::t(Msg::PlainContinuePrompt));
                 let _ = io::stdout().flush();
                 let mut pause = String::new();
                 let _ = io::stdin().read_line(&mut pause);
@@ -1930,20 +1881,7 @@ pub fn run_menu(
     let guard = TermGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
-    let border_set = if ascii {
-        border_symbols::Set {
-            top_left: "+",
-            top_right: "+",
-            bottom_left: "+",
-            bottom_right: "+",
-            vertical_left: "|",
-            vertical_right: "|",
-            horizontal_top: "-",
-            horizontal_bottom: "-",
-        }
-    } else {
-        border_symbols::ROUNDED
-    };
+    let border_set = DARK.border_set(ascii);
     let mut selected = 0usize;
     let result = (|| -> anyhow::Result<Option<usize>> {
         loop {
@@ -1953,7 +1891,7 @@ pub fn run_menu(
                 frame.render_widget(Block::default().style(Style::default().bg(DARK.bg)), area);
                 if area.width < 50 || area.height < 12 {
                     frame.render_widget(
-                        Paragraph::new("BOSPHORUS\nTerminal too small.")
+                        Paragraph::new(format!("BOSPHORUS\n{}", i18n::t(Msg::TerminalTooSmall)))
                             .style(Style::default().fg(DARK.text).bg(DARK.bg)),
                         area,
                     );
@@ -1973,7 +1911,7 @@ pub fn run_menu(
                     .border_style(Style::default().fg(DARK.accent))
                     .style(Style::default().bg(DARK.panel).fg(DARK.text))
                     .title(Span::styled(
-                        format!(" {title} "),
+                        format!(" {} ", sanitize_line(title)),
                         Style::default()
                             .fg(DARK.accent)
                             .add_modifier(Modifier::BOLD),
@@ -1988,9 +1926,10 @@ pub fn run_menu(
                         Constraint::Length(2),
                     ])
                     .split(inner);
+                let subtitle = sanitize_line(subtitle);
                 frame.render_widget(
                     Paragraph::new(Line::from(Span::styled(
-                        truncate(subtitle, chunks[0].width as usize),
+                        truncate(&subtitle, chunks[0].width as usize),
                         Style::default().fg(DARK.muted),
                     )))
                     .style(Style::default().bg(DARK.panel)),
@@ -2017,23 +1956,24 @@ pub fn run_menu(
                     } else {
                         Style::default().fg(DARK.text).bg(DARK.panel)
                     };
+                    let label = sanitize_line(&row.label);
                     let line = Line::from(format!(
                         "{} {:>2}. {}",
                         if sel { ">" } else { " " },
                         idx + 1,
-                        truncate(&row.label, chunks[1].width.saturating_sub(8) as usize)
+                        truncate(&label, chunks[1].width.saturating_sub(8) as usize)
                     ))
                     .style(style);
                     frame.render_widget(Paragraph::new(line).style(style), row_rect);
                 }
-                let hint = rows.get(selected).map(|r| r.hint.as_str()).unwrap_or("");
+                let hint = sanitize_line(rows.get(selected).map(|r| r.hint.as_str()).unwrap_or(""));
                 let footer = vec![
                     Line::from(Span::styled(
                         truncate(&format!("  {hint}"), chunks[2].width as usize),
                         Style::default().fg(DARK.muted),
                     )),
                     Line::from(Span::styled(
-                        "  Up/Down move  Enter select  Q quit",
+                        format!("  {}", i18n::t(Msg::MenuFooter)),
                         Style::default().fg(DARK.muted),
                     )),
                 ];
@@ -2273,6 +2213,44 @@ mod tests {
         assert!(!plain.contains("203.0.113.7"), "{plain}");
         let plain_unmasked = plain_text(&view, &conn, &logs, Some(0), false);
         assert!(plain_unmasked.contains("203.0.113.7"));
+    }
+
+    #[test]
+    fn hostile_profile_strings_are_sanitized_in_rich_and_plain_renderers() {
+        let hostile = "\x1b[31mEVIL\x1b[0m\x1b]0;title\x07\u{202e}\r\nNEXT";
+        let mut view = sample_view();
+        view.isps[0].name = format!("ISP {hostile}");
+        view.isps[0].source = hostile.into();
+        view.isps[0].asn = Some(hostile.into());
+        view.isps[0].detected = false;
+        let net = &mut view.isps[0].networks[0];
+        net.net_key = hostile.into();
+        net.profile_paths = vec![format!("C:\\profiles\\{hostile}.json")];
+        let meta = net.meta.as_mut().unwrap();
+        meta.lookup = "failed".into();
+        meta.lookup_error = Some(hostile.into());
+        meta.source = hostile.into();
+        let site = &mut net.sites[0];
+        site.host = format!("host-{hostile}.example");
+        site.active_strategy = Some(format!("strat-{hostile}"));
+        site.learned_via = Some(bosphorus_core::LearnedVia::Inherited {
+            parent: hostile.into(),
+        });
+        let conn = ConnectionView {
+            state: ConnectionState::Live(LiveSource::Service),
+            service_installed: true,
+            elevated: true,
+            notice: None,
+        };
+        let logs = vec![format!("log {hostile}")];
+        let rich = render_to_text(&view, &conn, &logs, true);
+        let plain = plain_text(&view, &conn, &logs, Some(0), false);
+        for text in [&rich, &plain] {
+            assert!(text.contains("EVIL"), "sanitized text missing: {text}");
+            assert!(!text.contains('\x1b'), "ESC leaked: {text:?}");
+            assert!(!text.contains('\x07'), "BEL leaked: {text:?}");
+            assert!(!text.contains('\u{202e}'), "bidi control leaked: {text:?}");
+        }
     }
 
     #[test]

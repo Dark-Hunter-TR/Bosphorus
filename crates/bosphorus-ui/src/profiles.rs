@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use bosphorus_core::profile::persist::{ProfileFile, PROFILE_VERSION};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n;
 use crate::paths::{StoreKind, StoreSpec};
 use crate::util::now_unix;
 
@@ -264,13 +265,13 @@ pub fn fallback_label(net_key: &str, human: &str) -> String {
     match (name.or(iface), gateway) {
         (Some(iface), Some(gw)) => format!("{iface} ({gw})"),
         (Some(iface), None) => iface.to_string(),
-        (None, Some(gw)) => format!("Network at {gw}"),
+        (None, Some(gw)) => i18n::display_label_network_at(gw),
         (None, None) => {
             let short: String = net_key.chars().take(8).collect();
             if short.is_empty() {
-                "Unknown network".to_string()
+                i18n::display_label_unknown_network()
             } else {
-                format!("Network {short}")
+                i18n::display_label_network_short(&short)
             }
         }
     }
@@ -288,7 +289,7 @@ pub fn display_label(net_key: &str, meta: Option<&NetworkMeta>) -> (String, Stri
                 .filter(|s| !s.is_empty())
             {
                 let source = if meta.source.is_empty() {
-                    "encrypted DNS lookup".to_string()
+                    i18n::t(i18n::Msg::SourceEncryptedDns).to_string()
                 } else {
                     meta.source.clone()
                 };
@@ -297,15 +298,15 @@ pub fn display_label(net_key: &str, meta: Option<&NetworkMeta>) -> (String, Stri
         }
         let fallback = fallback_label(net_key, &meta.network_human);
         let source = match meta.lookup.as_str() {
-            "disabled" => "network fallback (ISP lookup disabled)",
-            "failed" => "network fallback (ISP lookup failed)",
-            _ => "network fallback",
+            "disabled" => i18n::source_network_fallback_disabled(),
+            "failed" => i18n::source_network_fallback_failed(),
+            _ => i18n::source_network_fallback(),
         };
-        return (fallback, source.to_string(), false);
+        return (fallback, source, false);
     }
     (
         fallback_label(net_key, ""),
-        "network fallback (no metadata)".to_string(),
+        i18n::source_network_fallback_no_meta(),
         false,
     )
 }

@@ -14,11 +14,11 @@ pub enum StoreKind {
 
 impl StoreKind {
     pub fn label(self) -> &'static str {
-        match self {
-            StoreKind::User => "user store",
-            StoreKind::Service => "service store",
-            StoreKind::Custom => "custom store",
-        }
+        crate::i18n::t(match self {
+            StoreKind::User => crate::i18n::Msg::StoreUser,
+            StoreKind::Service => crate::i18n::Msg::StoreService,
+            StoreKind::Custom => crate::i18n::Msg::StoreCustom,
+        })
     }
 }
 

@@ -10,35 +10,23 @@
 //! warning). Developer `tracing` output and the diagnostic sub-commands
 //! (`--selftest`, `--passthru`, `--observe`, `--discovery-demo`, `--mem-bench`)
 //! stay English.
+//!
+//! Language selection state is shared with `bosphorus_ui::i18n` so `--lang`
+//! switches the TUI surfaces as well.
 
-use std::sync::atomic::{AtomicU8, Ordering};
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Lang {
-    En,
-    Tr,
-}
-
-static CURRENT: AtomicU8 = AtomicU8::new(Lang::En as u8);
+pub use bosphorus_ui::i18n::Lang;
 
 pub fn set(l: Lang) {
-    CURRENT.store(l as u8, Ordering::Relaxed);
+    bosphorus_ui::i18n::set(l);
 }
 
 pub fn get() -> Lang {
-    match CURRENT.load(Ordering::Relaxed) {
-        1 => Lang::Tr,
-        _ => Lang::En,
-    }
+    bosphorus_ui::i18n::get()
 }
 
 /// Parse a `--lang` / `BOSPHORUS_LANG` value. `None` for anything unrecognised.
 pub fn parse(s: &str) -> Option<Lang> {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "en" | "en-us" | "english" => Some(Lang::En),
-        "tr" | "tr-tr" | "turkish" | "turkce" | "türkçe" => Some(Lang::Tr),
-        _ => None,
-    }
+    bosphorus_ui::i18n::parse(s)
 }
 
 /// Static, parameter-free user-facing strings.

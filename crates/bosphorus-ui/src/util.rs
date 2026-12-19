@@ -50,6 +50,63 @@ pub fn format_age(unix: u64, now: u64) -> String {
     }
 }
 
+/// Sanitize externally sourced text for terminal rendering: remove ANSI/VT
+/// escape sequences, C0/C1 control characters and Unicode bidi controls, and
+/// collapse line breaks/tabs to spaces for single-line cells.
+#[allow(clippy::while_let_on_iterator)]
+pub fn sanitize_line(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for n in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&n) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(n) = chars.next() {
+                        if n == '\x07' {
+                            break;
+                        }
+                        if n == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            },
+            '\u{009b}' => {
+                // 8-bit CSI
+                for n in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&n) {
+                        break;
+                    }
+                }
+            }
+            '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}' => out.push(' '),
+            c if c.is_control() => {}
+            c if ('\u{0080}'..='\u{009f}').contains(&c) => {}
+            '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Mask a public IP for display/log export: keep a short, non-identifying
 /// prefix (first two IPv4 octets or first two IPv6 groups), hide the rest.
 pub fn mask_ip_str(ip: &str) -> String {
@@ -99,6 +156,17 @@ mod tests {
         assert_eq!(format_unix_utc(1_700_000_000), "2023-11-14 22:13:20Z");
         assert_eq!(format_age(100, 130), "30s ago");
         assert_eq!(format_age(100, 100 + 125), "2m ago");
+    }
+
+    #[test]
+    fn sanitizes_ansi_and_control_sequences() {
+        assert_eq!(sanitize_line("\x1b[31mred\x1b[0m"), "red");
+        assert_eq!(sanitize_line("\x1b]0;title\x07ok"), "ok");
+        assert_eq!(sanitize_line("a\r\nb\tc"), "a  b c");
+        assert_eq!(sanitize_line("a\u{2028}b\u{2029}c"), "a b c");
+        assert_eq!(sanitize_line("x\u{202e}y\u{061c}z\u{009b}31mw"), "xyzw");
+        assert_eq!(sanitize_line("\x1bP1$r\x1b\\q"), "1$rq");
+        assert_eq!(sanitize_line("plain"), "plain");
     }
 
     #[test]
