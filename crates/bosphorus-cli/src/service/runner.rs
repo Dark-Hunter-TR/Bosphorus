@@ -151,6 +151,10 @@ fn run_service(arguments: Vec<OsString>) -> anyhow::Result<()> {
                 anyhow::bail!("WinDivertOpen: {e}");
             }
         };
+        // Keep the service queue limits aligned with the interactive engine.
+        // WinDivert defaults can drop matches during bursts before recv drains them.
+        let _ = handle.set_param(Param::QueueLength, 16_384);
+        let _ = handle.set_param(Param::QueueTime, 8_000);
         let _ = hslot.set(Arc::clone(&handle));
 
         // `--quic all` only. A failure here is not fatal: the TCP bypass is the
