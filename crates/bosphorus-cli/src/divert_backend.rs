@@ -1,6 +1,7 @@
 //! WinDivert implementation of the core `PacketSource` / `PacketSink` traits.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bosphorus_core::{
     CaptureMeta, Captured, ChecksumWhich, CoreError, PacketSink, PacketSource, RawAddr, SendBatch,
@@ -11,6 +12,10 @@ use bosphorus_divert::{
 
 // `RawAddr`'s inner array must match the WinDivert address size exactly.
 const _: () = assert!(ADDRESS_SIZE == 80);
+
+const RECV_RETRY_MIN_DELAY: Duration = Duration::from_millis(1);
+const RECV_RETRY_MAX_DELAY: Duration = Duration::from_millis(10);
+const RECV_WARNING_INTERVAL: Duration = Duration::from_secs(1);
 
 fn meta_from_addr(a: &Address) -> CaptureMeta {
     CaptureMeta {
@@ -37,6 +42,49 @@ fn addr_from_meta(m: &CaptureMeta) -> Result<Address, CoreError> {
 
 pub struct WinDivertSource {
     pub h: Arc<WinDivertHandle>,
+    recv_delay: Duration,
+    last_recv_warning: Option<Instant>,
+}
+
+impl WinDivertSource {
+    pub fn new(h: Arc<WinDivertHandle>) -> Self {
+        Self {
+            h,
+            recv_delay: RECV_RETRY_MIN_DELAY,
+            last_recv_warning: None,
+        }
+    }
+
+    /// Back off briefly after a failed receive so a bad handle cannot make the
+    /// capture loop spin at 100% CPU.
+    fn backoff_recv(&mut self) {
+        let delay = self.recv_delay;
+        self.recv_delay = (delay * 2).min(RECV_RETRY_MAX_DELAY);
+        std::thread::sleep(delay);
+    }
+
+    fn warn_transient_receive(&mut self, error: &DivertError) {
+        let now = Instant::now();
+        if self
+            .last_recv_warning
+            .is_none_or(|last| now.saturating_duration_since(last) >= RECV_WARNING_INTERVAL)
+        {
+            self.last_recv_warning = Some(now);
+            if matches!(error, DivertError::RecvBufferTooSmall(_)) {
+                tracing::warn!(
+                    target: "bosphorus::divert",
+                    error = %error,
+                    "oversized packet cannot fit the receive buffer; dropping it and continuing"
+                );
+            } else {
+                tracing::warn!(
+                    target: "bosphorus::divert",
+                    error = %error,
+                    "transient WinDivert receive error; continuing (some packets may have been dropped)"
+                );
+            }
+        }
+    }
 }
 
 pub struct WinDivertSink {
@@ -45,13 +93,22 @@ pub struct WinDivertSink {
 
 impl PacketSource for WinDivertSource {
     fn recv<'b>(&mut self, buf: &'b mut [u8]) -> Result<Captured<'b>, CoreError> {
-        match self.h.recv(buf) {
-            Ok(r) => Ok(Captured {
-                meta: meta_from_addr(&r.addr),
-                data: r.data,
-            }),
-            Err(DivertError::ShutDown) => Err(CoreError::SourceShutdown),
-            Err(e) => Err(CoreError::Source(e.to_string())),
+        loop {
+            match self.h.recv_into(buf) {
+                Ok((len, addr)) => {
+                    self.recv_delay = RECV_RETRY_MIN_DELAY;
+                    return Ok(Captured {
+                        meta: meta_from_addr(&addr),
+                        data: &mut buf[..len],
+                    });
+                }
+                Err(DivertError::ShutDown) => return Err(CoreError::SourceShutdown),
+                Err(error) if error.is_transient_recv() => {
+                    self.warn_transient_receive(&error);
+                    self.backoff_recv();
+                }
+                Err(e) => return Err(CoreError::Source(e.to_string())),
+            }
         }
     }
     fn shutdown(&mut self) -> Result<(), CoreError> {

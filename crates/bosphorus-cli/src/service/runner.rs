@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use bosphorus_core::config::QuicPolicy;
 use bosphorus_core::{filter, Engine, EvasionConfig, NetKeyFn, ProfilePaths, StopFlag};
-use bosphorus_divert::{compile_filter, Layer, OpenFlags, WinDivertHandle};
+use bosphorus_divert::{compile_filter, Layer, OpenFlags, Param, WinDivertHandle};
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
 };
@@ -76,26 +76,28 @@ fn run_service(arguments: Vec<OsString>) -> anyhow::Result<()> {
         })?
     };
 
-    let set_state = |state: ServiceState, accept: ServiceControlAccept, wait: Duration| {
-        if let Err(e) = status_handle.set_service_status(ServiceStatus {
-            service_type: ServiceType::OWN_PROCESS,
-            current_state: state,
-            controls_accepted: accept,
-            exit_code: ServiceExitCode::Win32(0),
-            checkpoint: 0,
-            wait_hint: wait,
-            process_id: None,
-        }) {
-            eventlog::error(
-                eventlog::ID_OPEN_FAILED,
-                &format!("set_service_status({state:?}) failed: {e}"),
-            );
-        }
-    };
+    let set_state =
+        |state: ServiceState, accept: ServiceControlAccept, wait: Duration, exit_code: u32| {
+            if let Err(e) = status_handle.set_service_status(ServiceStatus {
+                service_type: ServiceType::OWN_PROCESS,
+                current_state: state,
+                controls_accepted: accept,
+                exit_code: ServiceExitCode::Win32(exit_code),
+                checkpoint: 0,
+                wait_hint: wait,
+                process_id: None,
+            }) {
+                eventlog::error(
+                    eventlog::ID_OPEN_FAILED,
+                    &format!("set_service_status({state:?}) failed: {e}"),
+                );
+            }
+        };
     set_state(
         ServiceState::StartPending,
         ServiceControlAccept::empty(),
         Duration::from_secs(10),
+        0,
     );
 
     let profile_dir = profile_dir.unwrap_or_else(super::profiles_dir);
@@ -111,6 +113,7 @@ fn run_service(arguments: Vec<OsString>) -> anyhow::Result<()> {
             ServiceState::Stopped,
             ServiceControlAccept::empty(),
             Duration::default(),
+            1,
         );
         anyhow::bail!("create profile dir {}: {e}", profile_dir.display());
     }
@@ -151,6 +154,11 @@ fn run_service(arguments: Vec<OsString>) -> anyhow::Result<()> {
                 anyhow::bail!("WinDivertOpen: {e}");
             }
         };
+        // D2: same queue limits as the interactive engine. Defaults (4096
+        // packets / 2000 ms) can drop matches during a burst before the
+        // service's receive loop drains them.
+        let _ = handle.set_param(Param::QueueLength, 16_384);
+        let _ = handle.set_param(Param::QueueTime, 8_000);
         let _ = hslot.set(Arc::clone(&handle));
 
         // `--quic all` only. A failure here is not fatal: the TCP bypass is the
@@ -203,11 +211,10 @@ fn run_service(arguments: Vec<OsString>) -> anyhow::Result<()> {
             ServiceState::Running,
             ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
             Duration::default(),
+            0,
         );
 
-        let mut src = WinDivertSource {
-            h: Arc::clone(&handle),
-        };
+        let mut src = WinDivertSource::new(Arc::clone(&handle));
         let mut sink = WinDivertSink {
             h: Arc::clone(&handle),
         };
@@ -220,15 +227,18 @@ fn run_service(arguments: Vec<OsString>) -> anyhow::Result<()> {
                 eventlog::ID_STOPPED,
                 &format!("capture loop ended with: {e}"),
             );
+            return Err(anyhow::anyhow!("capture loop stopped with an error: {e}"));
         }
 
         eventlog::info(eventlog::ID_STOPPED, "service stopped");
         Ok(())
     })();
+    let exit_code = if result.is_ok() { 0 } else { 1 };
     set_state(
         ServiceState::Stopped,
         ServiceControlAccept::empty(),
         Duration::default(),
+        exit_code,
     );
     result
 }

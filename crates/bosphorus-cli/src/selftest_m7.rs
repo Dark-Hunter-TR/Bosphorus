@@ -201,6 +201,10 @@ fn t_overlap_segment_egress() -> String {
                     break;
                 }
                 Err(DivertError::ShutDown) => break,
+                Err(e) if e.is_transient_recv() => {
+                    eprintln!("  V-A recv uyari (devam): {e}");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 Err(e) => {
                     eprintln!("  V-A recv hata: {e}");
                     break;
@@ -303,6 +307,10 @@ fn t_two_overlapping_segments() -> String {
                     let _ = h.send(r.data, &r.addr);
                 }
                 Err(DivertError::ShutDown) => break,
+                Err(e) if e.is_transient_recv() => {
+                    eprintln!("  V-B recv uyari (devam): {e}");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 Err(e) => {
                     eprintln!("  V-B recv hata: {e}");
                     break;
@@ -369,6 +377,10 @@ fn t_windows_retransmit_behavior() -> String {
                     }
                 }
                 Err(DivertError::ShutDown) => break,
+                Err(e) if e.is_transient_recv() => {
+                    eprintln!("  V-C recv uyari (devam): {e}");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 Err(e) => {
                     eprintln!("  V-C recv hata: {e}");
                     break;

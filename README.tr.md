@@ -100,15 +100,13 @@ bir JSON dosyasına periyodik olarak yazılır (bkz.
 ### Yakalama yolu
 
 `NETWORK` katmanındaki ana WinDivert tanıtıcısı, bilinçli olarak dar bir
-trafik dilimini yakalar (filtre parçaları GoodbyeDPI'dan bire bir alınmıştır):
+trafik dilimini yakalar (GoodbyeDPI'dan bire bir alınmış filtre parçalarıyla):
 
-- **Yapılandırılmış bir TLS portuna** (varsayılan olarak 443 ve Cloudflare'un HTTPS alt portları 2053, 2083, 2087, 2096, 8443) giden, istek ya da TLS handshake'ine benzeyen **giden** TCP
-  (yük 1200 bayttan küçük, ya da `GET `/`POST` ile başlıyor, ya da bir TLS
-  kayıt başlığı).
+- **Yapılandırılmış bir TLS portuna** (varsayılan olarak 443 ve Cloudflare'un HTTPS alt portları 2053, 2083, 2087, 2096, 8443) giden **TCP**, yalnızca bir TLS ClientHello handshake kaydı (`0x16`, sürüm `0x03`, handshake türü `0x01`) taşıyorsa yakalanır. Saf ACK'ler, toplu TLS uygulama verisi ve düz HTTP kuyruğa girmez.
 - Yapılandırılmış bir TLS portundan gelen ve bir karar sinyali taşıyan **gelen** trafik: `SYN`+`ACK`
-  (TTL'i sunucunun yığınını ve atlama sayısını söyler), bir `RST`, ya da
+  (TTL'i sunucunun yığınını ve atlama sayısını söyler), bir `RST`, bir `FIN`, ya da
   conntrack'in okuduğu ilk TLS kayıt baytı (`0x16` handshake, `0x17` uygulama
-  verisi, `0x15` alert).
+  verisi, `0x15` alert); büyük uygulama verisi parçaları dışarıda kalır.
 - Loopback ve özel/link-local adres aralıkları her iki yönde de dışlanır.
 
 Makinedeki diğer her şeye dokunulmaz. IP olmayan ve TCP olmayan paketler

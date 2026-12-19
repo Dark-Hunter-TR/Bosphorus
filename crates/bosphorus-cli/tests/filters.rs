@@ -59,6 +59,24 @@ fn the_selective_quic_clause_is_present_and_version_agnostic() {
 }
 
 #[test]
+fn filter_keeps_bare_acks_out_and_includes_inbound_fin() {
+    let f = filter::build(&EvasionConfig::default()).expect("build");
+    let s = f.main.to_str().unwrap();
+    assert!(
+        s.contains(
+            "tcp.Ack and tcp.PayloadLength >= 6 and tcp.Payload[0] == 0x16 \
+             and tcp.Payload[1] == 0x03 and tcp.Payload[2] <= 0x04 and tcp.Payload[5] == 0x01"
+        ),
+        "outbound should require a ClientHello payload: {s}"
+    );
+    assert!(
+        s.contains("((tcp.Syn and tcp.Ack) or tcp.Rst or tcp.Fin or"),
+        "inbound FIN is a verdict signal: {s}"
+    );
+    compile_filter(&f.main, Layer::Network).expect("narrowed main filter accepted by WinDivert");
+}
+
+#[test]
 fn quic_all_drop_covers_all_configured_tls_ports_and_compiles() {
     let cfg = EvasionConfig {
         quic: QuicPolicy::All,
@@ -71,6 +89,14 @@ fn quic_all_drop_covers_all_configured_tls_ports_and_compiles() {
         .expect("blanket drop handle")
         .to_str()
         .unwrap();
+    assert!(
+        drop.contains("udp.Payload[0] >= 0x80"),
+        "blanket drop must include greased long headers: {drop}"
+    );
+    assert!(
+        !drop.contains("udp.Payload[0] >= 0xC0"),
+        "blanket drop must not require the strict fixed bit: {drop}"
+    );
     for p in ["443", "2053", "2083", "2087", "2096", "8443"] {
         assert!(
             drop.contains(&format!("udp.DstPort == {p}")),

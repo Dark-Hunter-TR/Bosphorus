@@ -68,6 +68,7 @@ pub fn run(secs: Option<u64>) -> anyhow::Result<()> {
     let mut n_out: u64 = 0;
     let mut n_in: u64 = 0;
     let mut n_reinject_fail: u64 = 0;
+    let mut n_transient_recv: u64 = 0;
     let start = Instant::now();
 
     loop {
@@ -97,6 +98,13 @@ pub fn run(secs: Option<u64>) -> anyhow::Result<()> {
                 }
             }
             Err(DivertError::ShutDown) => break,
+            Err(e) if e.is_transient_recv() => {
+                n_transient_recv += 1;
+                if n_transient_recv <= 5 {
+                    eprintln!("  recv uyari (devam): {e}");
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
             Err(e) => {
                 eprintln!("recv hata: {e}");
                 break;

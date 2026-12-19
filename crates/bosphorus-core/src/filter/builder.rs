@@ -6,8 +6,9 @@ use crate::filter::templates as t;
 
 /// The WinDivert filter strings for a run.
 pub struct Filters {
-    /// Main capture handle (divert mode): outbound 443 requests + inbound 443
-    /// SYN-ACK / RST / first-data(`16`) for verdict feedback.
+    /// Main capture handle (divert mode): outbound TLS ClientHello records,
+    /// selected outbound QUIC attempts, and inbound verdict signals (SYN-ACK,
+    /// RST, FIN, or the first byte of a TLS record).
     pub main: CString,
     /// QUIC-drop handle (`WINDIVERT_FLAG_DROP`), when enabled.
     pub quic_drop: Option<CString>,
@@ -43,23 +44,30 @@ pub fn build(cfg: &EvasionConfig) -> Result<Filters, CoreError> {
     let maxpayload = t::MAXPAYLOAD_FMT.replace("{n}", &cfg.max_payload_filter.to_string());
     let ports = cfg.effective_tls_ports();
 
-    // Inbound verdict clause: SYN-ACK (passive TTL, M7), RST (DpiReset), and the
-    // first inbound TLS record byte conntrack classifies (0x16 ServerHello,
-    // 0x17 app data -> Success, 0x15 alert -> TlsError/LateReset). Capturing
-    // 0x17/0x15 costs extra inbound packets but avoids app_grace-only Success.
+    // Inbound verdict clause: SYN-ACK (passive TTL, M7), RST (DpiReset), FIN
+    // (DpiReset before ServerHello), and the first inbound TLS record byte
+    // conntrack classifies (0x16 ServerHello, 0x17 app data -> Success, 0x15
+    // alert -> TlsError/LateReset). The max-payload clause outside keeps full
+    // TLS application-data segments out of the capture path.
     let inbound = format!(
         "(inbound and {src_ports} and \
-           ((tcp.Syn and tcp.Ack) or tcp.Rst or (tcp.PayloadLength > 0 and (tcp.Payload[0] == 0x16 or tcp.Payload[0] == 0x17 or tcp.Payload[0] == 0x15))) \
+           ((tcp.Syn and tcp.Ack) or tcp.Rst or tcp.Fin or (tcp.PayloadLength > 0 and (tcp.Payload[0] == 0x16 or tcp.Payload[0] == 0x17 or tcp.Payload[0] == 0x15))) \
            and ({v4src} or {v6src}))",
         src_ports = port_clause(ports, "tcp.SrcPort"),
         v4src = t::NO_LOCALNETS_V4_SRC,
         v6src = t::NO_LOCALNETS_V6_SRC,
     );
 
-    // Outbound clause: mirrors GoodbyeDPI's outbound half. 443 plus the
-    // Cloudflare HTTPS-alt ports (see `EvasionConfig::tls_ports`).
+    // Outbound clause: only packets the engine can act on — TLS handshake
+    // records carrying a ClientHello (or a ClientHello retransmit) on a
+    // configured port. Requiring the TLS handshake header plus handshake type
+    // `0x01` keeps pure ACKs, bulk application data, plain HTTP, and other
+    // handshake records out of the WinDivert queue; the engine never mutates
+    // or classifies those.
     let outbound = format!(
-        "(outbound and {dst_ports} and tcp.Ack and ({v4dst} or {v6dst}))",
+        "(outbound and {dst_ports} and tcp.Ack and \
+           tcp.PayloadLength >= 6 and tcp.Payload[0] == 0x16 and tcp.Payload[1] == 0x03 and tcp.Payload[2] <= 0x04 and tcp.Payload[5] == 0x01 \
+           and ({v4dst} or {v6dst}))",
         dst_ports = port_clause(ports, "tcp.DstPort"),
         v4dst = t::NO_LOCALNETS_V4_DST,
         v6dst = t::NO_LOCALNETS_V6_DST,
@@ -216,7 +224,14 @@ mod tests {
         let f = build(&cfg).unwrap();
         assert!(!f.main.to_str().unwrap().contains("udp"));
         let drop = f.quic_drop.unwrap().into_string().unwrap();
-        assert!(drop.contains("udp.Payload[0] >= 0xC0"));
+        assert!(
+            drop.contains("udp.Payload[0] >= 0x80"),
+            "must drop greased long headers too: {drop}"
+        );
+        assert!(
+            !drop.contains("udp.Payload[0] >= 0xC0"),
+            "the strict fixed-bit requirement would miss greased Initials: {drop}"
+        );
         assert!(drop.contains("udp.PayloadLength >= 1200"));
         assert!(
             !drop.contains("udp.Payload32[1b]"),
@@ -345,6 +360,36 @@ mod tests {
         assert!(s.contains("(tcp.DstPort == 443)"));
         assert!(!s.contains("2083"));
         assert_eq!(count(&s, '('), count(&s, ')'));
+    }
+
+    #[test]
+    fn outbound_capture_needs_tls_handshake_payload_not_bare_acks() {
+        let s = build(&EvasionConfig::default())
+            .unwrap()
+            .main
+            .into_string()
+            .unwrap();
+        assert!(
+            s.contains(
+                "tcp.Ack and tcp.PayloadLength >= 6 and tcp.Payload[0] == 0x16 \
+                 and tcp.Payload[1] == 0x03 and tcp.Payload[2] <= 0x04 and tcp.Payload[5] == 0x01"
+            ),
+            "outbound must require a ClientHello payload so pure ACKs and app data bypass: {s}"
+        );
+        assert_eq!(count(&s, '('), count(&s, ')'));
+    }
+
+    #[test]
+    fn inbound_capture_includes_fin_for_pre_serverhello_resets() {
+        let s = build(&EvasionConfig::default())
+            .unwrap()
+            .main
+            .into_string()
+            .unwrap();
+        assert!(
+            s.contains("((tcp.Syn and tcp.Ack) or tcp.Rst or tcp.Fin or"),
+            "inbound FIN is a verdict signal conntrack classifies: {s}"
+        );
     }
 
     #[test]

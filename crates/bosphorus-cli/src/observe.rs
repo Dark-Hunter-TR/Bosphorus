@@ -73,6 +73,7 @@ struct State {
     bytes_out: u64,
     bytes_in: u64,
     total_pkts: u64,
+    recv_warnings: u64,
 }
 
 fn capture(h: &WinDivertHandle) -> State {
@@ -82,6 +83,7 @@ fn capture(h: &WinDivertHandle) -> State {
         bytes_out: 0,
         bytes_in: 0,
         total_pkts: 0,
+        recv_warnings: 0,
     };
     loop {
         match h.recv(&mut buf) {
@@ -90,6 +92,13 @@ fn capture(h: &WinDivertHandle) -> State {
                 observe(&mut st, r.data, r.addr.outbound());
             }
             Err(DivertError::ShutDown) => break,
+            Err(e) if e.is_transient_recv() => {
+                st.recv_warnings += 1;
+                if st.recv_warnings <= 5 {
+                    eprintln!("recv uyari (devam): {e}");
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
             Err(e) => {
                 eprintln!("recv hata: {e}");
                 break;

@@ -99,15 +99,16 @@ to the network you're currently on (see [NetKey](#per-network-memory-netkey)).
 ### The capture path
 
 A main WinDivert handle at the `NETWORK` layer captures a deliberately
-narrow slice of traffic (filter fragments taken verbatim from GoodbyeDPI):
+narrow slice of traffic (using filter fragments taken verbatim from GoodbyeDPI):
 
-- **Outbound** TCP to a configured TLS port (443 and Cloudflare's HTTPS alt ports 2053, 2083, 2087, 2096, 8443 by default) that looks like a request or a TLS handshake
-  (payload under 1200 bytes, or starting with `GET `/`POST`, or a TLS record
-  header).
+- **Outbound** TCP to a configured TLS port (443 and Cloudflare's HTTPS alt ports 2053, 2083, 2087, 2096, 8443 by default) when it carries a TLS
+  ClientHello handshake record (`0x16`, version `0x03`, handshake type
+  `0x01`). Pure ACKs, bulk TLS application data and plain HTTP are left out of
+  the queue.
 - **Inbound** from a configured TLS port that carries a verdict signal: the `SYN`+`ACK`
-  (its TTL tells us the server's stack and hop count), a `RST`, or the first
-  byte of a TLS record conntrack reads (`0x16` handshake, `0x17` app data,
-  `0x15` alert).
+  (its TTL tells us the server's stack and hop count), a `RST`, a `FIN`, or the
+  first byte of a TLS record conntrack reads (`0x16` handshake, `0x17` app
+  data, `0x15` alert); large application-data segments are excluded.
 - Loopback and private/link-local address ranges are excluded on both sides.
 
 Everything else on the machine is untouched. Non-IP and non-TCP packets pass

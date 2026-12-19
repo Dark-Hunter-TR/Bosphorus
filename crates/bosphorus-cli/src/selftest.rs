@@ -320,6 +320,10 @@ fn v1_inbound_first_segment() -> String {
                     }
                 }
                 Err(DivertError::ShutDown) => break,
+                Err(e) if e.is_transient_recv() => {
+                    eprintln!("  V1 recv uyari (devam): {e}");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 Err(e) => {
                     eprintln!("  V1 recv hata: {e}");
                     break;
@@ -435,6 +439,10 @@ fn v2_outbound_clienthello_sizes() -> String {
                     }
                 }
                 Err(DivertError::ShutDown) => break,
+                Err(e) if e.is_transient_recv() => {
+                    eprintln!("  V2 recv uyari (devam): {e}");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 Err(e) => {
                     eprintln!("  V2 recv hata: {e}");
                     break;
@@ -552,6 +560,10 @@ fn v3_wrong_checksum() -> String {
                     break;
                 }
                 Err(DivertError::ShutDown) => break,
+                Err(e) if e.is_transient_recv() => {
+                    eprintln!("  V3 recv uyari (devam): {e}");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 Err(e) => {
                     eprintln!("  V3 recv hata: {e}");
                     break;

@@ -51,6 +51,17 @@ impl WinDivertHandle {
     /// `WinDivertRecv`. Blocks until a packet matches the filter or the handle
     /// is shut down (then returns [`DivertError::ShutDown`]).
     pub fn recv<'b>(&self, buf: &'b mut [u8]) -> Result<Recv<'b>, DivertError> {
+        let (len, addr) = self.recv_into(buf)?;
+        Ok(Recv {
+            data: &mut buf[..len],
+            addr,
+        })
+    }
+
+    /// Receive one packet into `buf`, returning its length and address
+    /// metadata without lending `buf` back to the caller. Capture loops that
+    /// retry receive errors need this so each attempt can reborrow `buf`.
+    pub fn recv_into(&self, buf: &mut [u8]) -> Result<(usize, Address), DivertError> {
         let mut addr = Address::zeroed();
         let mut recv_len: u32 = 0;
         // SAFETY: `buf` is a valid mutable region of `buf.len()` bytes;
@@ -72,10 +83,7 @@ impl WinDivertHandle {
                 _ => DivertError::Recv(e),
             });
         }
-        Ok(Recv {
-            data: &mut buf[..recv_len as usize],
-            addr,
-        })
+        Ok((recv_len as usize, addr))
     }
 
     /// `WinDivertSend`. Injects `data`; direction follows `addr.Outbound`.

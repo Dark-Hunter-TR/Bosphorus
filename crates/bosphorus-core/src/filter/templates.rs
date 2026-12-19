@@ -20,10 +20,11 @@ pub const NO_LOCALNETS_V6_SRC: &str = "((ipv6.SrcAddr > ::1) and (ipv6.SrcAddr <
 /// [`QuicPolicy::All`](crate::config::QuicPolicy::All), where the handle drops
 /// every match in the driver and the engine never sees the packets.
 ///
-/// Like [`QUIC_SELECTIVE_FMT`] it stays version-agnostic (v1, v2, drafts) and
-/// covers every configured TLS port; only the scope — blanket, not per
-/// destination — differs.
-pub const QUIC_DROP_FMT: &str = "(outbound and !impostor and !loopback and udp and {dst_ports} and udp.PayloadLength >= 1200 and udp.Payload[0] >= 0xC0 and ({v4dst} or {v6dst}))";
+/// Like [`QUIC_SELECTIVE_FMT`] it stays version-agnostic (v1, v2, drafts),
+/// accepts any long header (`Payload[0] >= 0x80`, including greased fixed
+/// bits), and covers every configured TLS port; only the scope — blanket, not
+/// per destination — differs.
+pub const QUIC_DROP_FMT: &str = "(outbound and !impostor and !loopback and udp and {dst_ports} and udp.PayloadLength >= 1200 and udp.Payload[0] >= 0x80 and ({v4dst} or {v6dst}))";
 
 /// Ours, not GoodbyeDPI's: the capture clause for
 /// [`QuicPolicy::Blocked`](crate::config::QuicPolicy::Blocked), where the drop
