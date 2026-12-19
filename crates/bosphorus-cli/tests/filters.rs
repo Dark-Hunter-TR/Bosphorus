@@ -78,7 +78,8 @@ fn filter_matches_linux_tls_prefix_capture_and_includes_inbound_fin() {
         s.contains("((tcp.Syn and tcp.Ack) or tcp.Rst or tcp.Fin or"),
         "inbound FIN is a verdict signal: {s}"
     );
-    compile_filter(&f.main, Layer::Network).expect("Linux-parity main filter accepted by WinDivert");
+    compile_filter(&f.main, Layer::Network)
+        .expect("Linux-parity main filter accepted by WinDivert");
 }
 
 #[test]
