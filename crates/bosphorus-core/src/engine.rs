@@ -126,9 +126,12 @@ fn build_session(
             Some(file) => {
                 let grew = file.grid_signature != discovery.grid_signature();
                 let (restored, degraded) = discovery.load_persisted(&file);
+                let sidecar_restored = crate::profile::persist::load_provenance(&p.dir, &p.net_key)
+                    .map(|prov| discovery.apply_provenance(&prov))
+                    .unwrap_or(0);
                 tracing::info!(
                     target: "bosphorus::discovery",
-                    restored, degraded, grid_changed = grew,
+                    restored, degraded, grid_changed = grew, sidecar_restored,
                     "discovery profile loaded"
                 );
             }
@@ -963,6 +966,10 @@ impl Engine {
             match crate::profile::persist::save(&p.dir, &p.net_key, &file) {
                 Ok(n) => {
                     self.last_profile_bytes.store(n, Ordering::Relaxed);
+                    let provenance =
+                        crate::profile::persist::ProvenanceFile::from_profile(&p.net_key, &file);
+                    let _ =
+                        crate::profile::persist::save_provenance(&p.dir, &p.net_key, &provenance);
                 }
                 Err(e) => tracing::warn!(
                     target: "bosphorus::net",
@@ -1089,6 +1096,9 @@ impl Engine {
         match crate::profile::persist::save(&p.dir, &p.net_key, &file) {
             Ok(n) => {
                 self.last_profile_bytes.store(n, Ordering::Relaxed);
+                let provenance =
+                    crate::profile::persist::ProvenanceFile::from_profile(&p.net_key, &file);
+                let _ = crate::profile::persist::save_provenance(&p.dir, &p.net_key, &provenance);
                 tracing::debug!(
                     target: "bosphorus::discovery",
                     targets = file.targets.len(),

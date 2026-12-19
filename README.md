@@ -653,8 +653,10 @@ bosphorus service run                   # SCM entry point only, not for interact
 | `assets/WinDivert-2.2.2-A/x64/` | The WinDivert files you supply at build time. |
 | `%LOCALAPPDATA%\Bosphorus\profiles\*.json` | Learned profiles for an interactive `--engine` run, one file per network. |
 | `%LOCALAPPDATA%\Bosphorus\profiles\isp-*.json` | Cached display-only ISP metadata (label, ASN, public IP, lookup status). |
+| `%LOCALAPPDATA%\Bosphorus\profiles\provenance-*.meta` | Sidecar mirror of `learned_via` and verification timestamps so rollback to an older binary does not permanently lose them. |
 | `%LOCALAPPDATA%\Bosphorus\settings.json` | User setting file; `{"isp_lookup": false}` disables the display-label lookup. |
 | `%ProgramData%\Bosphorus\profiles\*.json` | The same, for the service (`SYSTEM` can't use `%LOCALAPPDATA%`). |
+| `%ProgramData%\Bosphorus\profiles\provenance-*.meta` | The same sidecar metadata for the service store. |
 | `%ProgramData%\Bosphorus\logs\` | Rotating service log files. |
 | Event Viewer → Windows Logs → Application, provider `Bosphorus` | Service start/stop and driver-failure breadcrumbs. |
 

@@ -36,6 +36,9 @@ use crate::strategy::{Strategy, StrategyId};
 /// discarded — the success streak is now per-candidate and not persisted).
 pub const PROFILE_VERSION: u32 = 1;
 
+/// Sidecar metadata version (provenance + timestamps).
+pub const PROVENANCE_VERSION: u32 = 1;
+
 /// Cap JSON reads to avoid unbounded memory/CPU use on hostile or corrupted files (G21).
 pub(crate) const MAX_PROFILE_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -146,6 +149,87 @@ impl ProfileFile {
             targets,
         }
     }
+}
+
+/// One target's additive metadata. Also mirrored into a sidecar `.meta` file
+/// (JSON text) so an older binary that rewrites the profile without knowing
+/// these fields does not permanently lose them: the newer binary restores them
+/// from the sidecar on the next load when the active strategy still matches.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PersistedProvenanceEntry {
+    pub key: String,
+    pub active: Option<StrategyId>,
+    #[serde(default)]
+    pub learned_via: Option<LearnedVia>,
+    #[serde(default)]
+    pub last_verified_unix: u64,
+    #[serde(default)]
+    pub last_failure_unix: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProvenanceFile {
+    pub version: u32,
+    pub net_key: String,
+    pub entries: Vec<PersistedProvenanceEntry>,
+}
+
+impl ProvenanceFile {
+    pub fn from_profile(net_key: &str, profile: &ProfileFile) -> Self {
+        let entries = profile
+            .targets
+            .iter()
+            .filter(|t| {
+                t.learned_via.is_some() || t.last_verified_unix > 0 || t.last_failure_unix > 0
+            })
+            .map(|t| PersistedProvenanceEntry {
+                key: t.key.clone(),
+                active: t.active,
+                learned_via: t.learned_via.clone(),
+                last_verified_unix: t.last_verified_unix,
+                last_failure_unix: t.last_failure_unix,
+            })
+            .collect();
+        Self {
+            version: PROVENANCE_VERSION,
+            net_key: net_key.to_owned(),
+            entries,
+        }
+    }
+}
+
+/// Sidecar path as a `.meta` file holding JSON, deliberately outside the
+/// `*.json` set that older binaries scan for profile adoption.
+pub fn provenance_path(dir: &Path, net_key: &str) -> PathBuf {
+    dir.join(format!("provenance-{}.meta", sanitize(net_key)))
+}
+
+pub fn load_provenance(dir: &Path, net_key: &str) -> Option<ProvenanceFile> {
+    let bytes = read_bounded(&provenance_path(dir, net_key), MAX_PROFILE_JSON_BYTES).ok()?;
+    let file: ProvenanceFile = serde_json::from_slice(&bytes).ok()?;
+    if file.version != PROVENANCE_VERSION {
+        return None;
+    }
+    Some(file)
+}
+
+pub fn save_provenance(
+    dir: &Path,
+    net_key: &str,
+    provenance: &ProvenanceFile,
+) -> io::Result<usize> {
+    let path = provenance_path(dir, net_key);
+    if provenance.entries.is_empty() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        return Ok(0);
+    }
+    let json = serde_json::to_vec_pretty(provenance).map_err(io::Error::other)?;
+    atomic_write(&path, &json)?;
+    Ok(json.len())
 }
 
 pub(crate) fn sanitize(net_key: &str) -> String {
@@ -384,6 +468,91 @@ mod tests {
         );
         assert_eq!(back.targets[0].last_verified_unix, 1_700_000_000);
         assert_eq!(back.targets[0].last_failure_unix, 1_699_999_000);
+    }
+
+    #[test]
+    fn legacy_rewrite_drops_fields_but_sidecar_restores_them() {
+        use crate::config::EvasionConfig;
+        use crate::discovery::Discovery;
+        use crate::strategy::DefaultGenerator;
+
+        let dir = tempfile::tempdir().unwrap();
+        let key = "legacy";
+        let disc = Discovery::new(&EvasionConfig::default());
+        let live = DefaultGenerator::new(&EvasionConfig::default()).all()[0].clone();
+        let id = live.id();
+        let mut file = ProfileFile::new(
+            disc.grid_signature(),
+            key,
+            vec![PersistedTarget {
+                key: "discord.com".into(),
+                phase: NetPhase::Active,
+                tried: vec![id],
+                scores: vec![PersistedScore {
+                    strategy: live,
+                    trials: 5,
+                    successes: 5,
+                    quality: StrategyQuality::default(),
+                }],
+                active: Some(id),
+                consecutive_failure: 0,
+                server_initial_ttl: None,
+                injector_hops: None,
+                grid_size_at_exhaustion: None,
+                ruled_out: vec![],
+                exhausted_attempts: 0,
+                learned_via: Some(LearnedVia::Seed {
+                    tier: "domain_sibling".into(),
+                }),
+                last_verified_unix: 1_700_000_123,
+                last_failure_unix: 1_700_000_100,
+            }],
+        );
+        save(dir.path(), key, &file).unwrap();
+        let prov = ProvenanceFile::from_profile(key, &file);
+        save_provenance(dir.path(), key, &prov).unwrap();
+
+        // Simulate an older binary: it reads the profile, ignores unknown
+        // fields, and rewrites the file without learned_via/timestamps.
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(profile_path(dir.path(), key)).unwrap()).unwrap();
+        for target in value["targets"].as_array_mut().unwrap() {
+            let obj = target.as_object_mut().unwrap();
+            obj.remove("learned_via");
+            obj.remove("last_verified_unix");
+            obj.remove("last_failure_unix");
+        }
+        std::fs::write(
+            profile_path(dir.path(), key),
+            serde_json::to_vec_pretty(&value).unwrap(),
+        )
+        .unwrap();
+        file.targets[0].learned_via = None;
+        file.targets[0].last_verified_unix = 0;
+        file.targets[0].last_failure_unix = 0;
+
+        let loaded = load(dir.path(), key).unwrap();
+        assert_eq!(loaded.targets.len(), 1);
+        assert_eq!(loaded.targets[0].active, Some(id));
+        assert!(loaded.targets[0].learned_via.is_none());
+
+        let restored = Discovery::new(&EvasionConfig::default());
+        assert_eq!(restored.load_persisted(&loaded), (1, 0));
+        let prov = load_provenance(dir.path(), key).expect("sidecar survives");
+        assert_eq!(restored.apply_provenance(&prov), 1);
+        let summary = restored.summary();
+        assert_eq!(
+            summary[0].learned_via,
+            Some(LearnedVia::Seed {
+                tier: "domain_sibling".into()
+            })
+        );
+        assert_eq!(summary[0].last_verified_unix, 1_700_000_123);
+        assert_eq!(summary[0].last_failure_unix, 1_700_000_100);
+        // Profile scanner filename is versioned and outside *.json.
+        assert!(provenance_path(dir.path(), key)
+            .extension()
+            .is_some_and(|e| e == "meta"));
     }
 
     #[test]

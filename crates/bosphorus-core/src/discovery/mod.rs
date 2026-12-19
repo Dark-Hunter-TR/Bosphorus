@@ -18,7 +18,9 @@ use parking_lot::Mutex;
 
 use crate::config::EvasionConfig;
 use crate::conntrack::FlowOutcome;
-use crate::profile::persist::{PersistedRuleOut, PersistedScore, PersistedTarget, ProfileFile};
+use crate::profile::persist::{
+    PersistedRuleOut, PersistedScore, PersistedTarget, ProfileFile, ProvenanceFile,
+};
 use crate::profile::{IpFamily, IspPool, NetPhase, ScoredStrategy, StrategyQuality, TargetState};
 use crate::strategy::{DefaultGenerator, Strategy, StrategyId};
 
@@ -226,6 +228,41 @@ impl Discovery {
             map.insert(pt.key.clone(), ts);
         }
         (restored_count, degraded)
+    }
+
+    /// Restore additive provenance/timestamps from the sidecar when they are
+    /// missing from the profile (for example after an older binary rewrote the
+    /// profile without knowing these fields). Only applies to entries whose
+    /// active strategy still matches, so stale metadata is never attached to a
+    /// newly learned strategy. Returns how many targets were updated.
+    pub fn apply_provenance(&self, provenance: &ProvenanceFile) -> usize {
+        let mut map = self.targets.lock();
+        let mut updated = 0;
+        for entry in &provenance.entries {
+            let Some(ts) = map.get_mut(&entry.key) else {
+                continue;
+            };
+            if ts.active != entry.active {
+                continue;
+            }
+            let mut changed = false;
+            if ts.learned_via.is_none() && entry.learned_via.is_some() {
+                ts.learned_via = entry.learned_via.clone();
+                changed = true;
+            }
+            if ts.last_verified_unix == 0 && entry.last_verified_unix > 0 {
+                ts.last_verified_unix = entry.last_verified_unix;
+                changed = true;
+            }
+            if ts.last_failure_unix == 0 && entry.last_failure_unix > 0 {
+                ts.last_failure_unix = entry.last_failure_unix;
+                changed = true;
+            }
+            if changed {
+                updated += 1;
+            }
+        }
+        updated
     }
 
     /// Snapshot the current target map into a persistable [`ProfileFile`].
