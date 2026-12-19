@@ -58,15 +58,14 @@ pub fn build(cfg: &EvasionConfig) -> Result<Filters, CoreError> {
         v6src = t::NO_LOCALNETS_V6_SRC,
     );
 
-    // Outbound clause: only packets the engine can act on — TLS handshake
-    // records carrying a ClientHello (or a ClientHello retransmit) on a
-    // configured port. Requiring the TLS handshake header plus handshake type
-    // `0x01` keeps pure ACKs, bulk application data, plain HTTP, and other
-    // handshake records out of the WinDivert queue; the engine never mutates
-    // or classifies those.
+    // Outbound clause: mirror the Linux nftables capture boundary. Capture
+    // any non-empty TLS handshake record prefix on a configured port; the
+    // shared core validates the complete ClientHello before applying a
+    // strategy. Requiring all six handshake bytes here is too strict because
+    // TCP may segment the record header across packets, causing Windows to
+    // miss traffic that Linux delivers to the engine.
     let outbound = format!(
-        "(outbound and {dst_ports} and tcp.Ack and \
-           tcp.PayloadLength >= 6 and tcp.Payload[0] == 0x16 and tcp.Payload[1] == 0x03 and tcp.Payload[2] <= 0x04 and tcp.Payload[5] == 0x01 \
+        "(outbound and {dst_ports} and tcp.Ack and tcp.PayloadLength > 0 and tcp.Payload[0] == 0x16 \
            and ({v4dst} or {v6dst}))",
         dst_ports = port_clause(ports, "tcp.DstPort"),
         v4dst = t::NO_LOCALNETS_V4_DST,
@@ -363,18 +362,23 @@ mod tests {
     }
 
     #[test]
-    fn outbound_capture_needs_tls_handshake_payload_not_bare_acks() {
+    fn outbound_capture_accepts_segmented_tls_record_prefixes() {
         let s = build(&EvasionConfig::default())
             .unwrap()
             .main
             .into_string()
             .unwrap();
         assert!(
-            s.contains(
-                "tcp.Ack and tcp.PayloadLength >= 6 and tcp.Payload[0] == 0x16 \
-                 and tcp.Payload[1] == 0x03 and tcp.Payload[2] <= 0x04 and tcp.Payload[5] == 0x01"
-            ),
-            "outbound must require a ClientHello payload so pure ACKs and app data bypass: {s}"
+            s.contains("tcp.Ack and tcp.PayloadLength > 0 and tcp.Payload[0] == 0x16"),
+            "outbound must capture a TLS record prefix even when TCP splits its header: {s}"
+        );
+        assert!(
+            !s.contains("tcp.PayloadLength >= 6"),
+            "the kernel filter must not require the full TLS handshake header: {s}"
+        );
+        assert!(
+            !s.contains("tcp.Payload[5] == 0x01"),
+            "ClientHello classification belongs in the shared core, not the capture filter: {s}"
         );
         assert_eq!(count(&s, '('), count(&s, ')'));
     }
