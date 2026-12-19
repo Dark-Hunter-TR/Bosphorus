@@ -6,9 +6,9 @@ use crate::filter::templates as t;
 
 /// The WinDivert filter strings for a run.
 pub struct Filters {
-    /// Main capture handle (divert mode): outbound TLS ClientHello records,
-    /// selected outbound QUIC attempts, and inbound verdict signals (SYN-ACK,
-    /// RST, FIN, or the first byte of a TLS record).
+    /// Main capture handle (divert mode): outbound TLS record prefixes for
+    /// shared-core ClientHello classification, selected QUIC attempts, and
+    /// inbound verdict signals (SYN-ACK, RST, FIN, or the first TLS record byte).
     pub main: CString,
     /// QUIC-drop handle (`WINDIVERT_FLAG_DROP`), when enabled.
     pub quic_drop: Option<CString>,
