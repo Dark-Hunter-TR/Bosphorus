@@ -506,6 +506,29 @@ fn profiles_dir() -> std::path::PathBuf {
     current_data_dir().join("profiles")
 }
 
+/// Every location the CLI may use for discovery profiles.
+///
+/// With the service installed, an interactive run can still use the per-user
+/// store until a matching service profile exists. Inspect both stores so the
+/// profile viewer cannot report an empty store while learned profiles exist.
+fn profile_search_dirs() -> Vec<std::path::PathBuf> {
+    let primary = profiles_dir();
+    let mut dirs = vec![primary.clone()];
+
+    if crate::service::is_installed() {
+        let user = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Bosphorus")
+            .join("profiles");
+        if user != primary {
+            dirs.push(user);
+        }
+    }
+
+    dirs
+}
+
 const MAX_PROFILE_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 
 fn read_profile_preview(path: &std::path::Path, max_bytes: u64) -> std::io::Result<String> {
@@ -519,36 +542,46 @@ fn read_profile_preview(path: &std::path::Path, max_bytes: u64) -> std::io::Resu
     std::fs::read_to_string(path)
 }
 
-/// Newest `*.json` under `profiles/`, with a crude target / active count.
+/// Newest discovery profile across every store the interactive engine may use.
 fn profile_info() {
-    let dir = profiles_dir();
-    let newest = std::fs::read_dir(&dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"));
-    let newest = newest.max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-    match newest {
+    let dirs = profile_search_dirs();
+    let mut entries: Vec<(std::time::SystemTime, std::path::PathBuf)> = dirs
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flat_map(|rd| rd.flatten())
+        .filter(|entry| entry.path().extension().and_then(|x| x.to_str()) == Some("json"))
+        .filter_map(|entry| {
+            let path = entry.path();
+            let modified = entry.metadata().and_then(|m| m.modified()).ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    entries.sort_by(|a, b| b.0.cmp(&a.0));
+
+    match entries.first() {
         None => {
-            println!("\n  {}", i18n::t(Msg::TuiProfileNone));
+            println!("\\n  {}", i18n::t(Msg::TuiProfileNone));
+            println!("  scanned profile directories:");
+            for dir in &dirs {
+                println!("    {}", dir.display());
+            }
             pause();
         }
-        Some(entry) => {
-            let path = entry.path();
-            println!("\n  {}", path.display());
-            if let Ok(txt) = read_profile_preview(&path, MAX_PROFILE_PREVIEW_BYTES) {
-                let targets = txt.matches("\"key\"").count();
-                let active = txt.matches("\"Active\"").count();
+        Some((_, path)) => {
+            println!("\\n  {}", path.display());
+            println!("  profiles found: {}", entries.len());
+            if let Ok(txt) = read_profile_preview(path, MAX_PROFILE_PREVIEW_BYTES) {
+                let targets = txt.matches("\\\"key\\\"").count();
+                let active = txt.matches("\\\"Active\\\"").count();
                 println!("  targets: {targets}   active: {active}");
             }
-            println!("\n  {}", i18n::t(Msg::TuiProfileDeletePrompt));
+            println!("\\n  {}", i18n::t(Msg::TuiProfileDeletePrompt));
             let mut s = String::new();
             let _ = std::io::stdin().read_line(&mut s);
             if s.trim().eq_ignore_ascii_case("d") {
-                match std::fs::remove_file(&path) {
-                    Ok(()) => println!("\n  {}", i18n::t(Msg::TuiProfileDeleted)),
-                    Err(e) => println!("\n  {e}"),
+                match std::fs::remove_file(path) {
+                    Ok(()) => println!("\\n  {}", i18n::t(Msg::TuiProfileDeleted)),
+                    Err(e) => println!("\\n  {e}"),
                 }
                 pause();
             }
