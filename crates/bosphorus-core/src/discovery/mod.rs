@@ -350,11 +350,20 @@ impl Discovery {
         let now = Instant::now();
         let mut map = self.targets.lock();
 
-        let mut priority = build_seeds(&map, target);
-        if let Some(pool) = self.isp_pool.get() {
-            for (id, tier) in pool.seeds() {
-                if !priority.iter().any(|(pid, _)| *pid == id) {
-                    priority.push((id, tier)); // appended after the same-network tiers
+        // A subdomain whose inherited parent strategy already failed runs a
+        // clean independent grid sweep: no seeds of any tier.
+        let skip_seeds = map.get(target).is_some_and(|ts| ts.inheritance_failed);
+        let (mut priority, parent_by_id) = if skip_seeds {
+            (Vec::new(), HashMap::new())
+        } else {
+            build_seeds_with_parent(&map, target)
+        };
+        if !skip_seeds {
+            if let Some(pool) = self.isp_pool.get() {
+                for (id, tier) in pool.seeds() {
+                    if !priority.iter().any(|(pid, _)| *pid == id) {
+                        priority.push((id, tier)); // appended after the same-network tiers
+                    }
                 }
             }
         }
@@ -368,6 +377,15 @@ impl Discovery {
         let a = self
             .scheduler
             .assign_seeded(ts, &self.generator, &priority, now);
+        if a.seed_tier == Some(SeedTier::ParentInherited) {
+            if let Some(id) = a.id {
+                if let Some(parent) = parent_by_id.get(&id) {
+                    ts.inherited_from = Some((id, parent.clone()));
+                }
+            }
+        } else if a.seed_tier.is_some() {
+            ts.inherited_from = None;
+        }
         if let Some(tier) = a.seed_tier {
             tracing::debug!(
                 target: "bosphorus::discovery",
@@ -430,9 +448,29 @@ impl Discovery {
         let now = Instant::now();
         let mut map = self.targets.lock();
         let ts = map.get_mut(target)?;
-        let ev = self
+        let inherited_candidate = ts.inherited_from.clone();
+        let mut ev = self
             .scheduler
             .record_timed(ts, &self.generator, id, outcome, timing, now);
+        if let Some((sid, parent)) = inherited_candidate {
+            if id == Some(sid) {
+                if verdict::is_success(outcome)
+                    && ts.phase == NetPhase::Active
+                    && ts.active == Some(sid)
+                {
+                    ts.learned_via = Some(crate::profile::LearnedVia::Inherited { parent });
+                    ts.inherited_from = None;
+                    ts.inheritance_failed = false;
+                } else if verdict::is_failure(outcome) {
+                    ts.inherited_from = None;
+                    ts.inheritance_failed = true;
+                    ev = DiscoveryEvent::InheritanceFailed { parent };
+                }
+            }
+        }
+        if matches!(ev, DiscoveryEvent::Promoted { .. }) {
+            ts.inheritance_failed = false;
+        }
         Some((ev, ts.phase))
     }
 
@@ -640,12 +678,14 @@ fn instant_from_unix(unix: u64, now: Instant) -> Instant {
     now.checked_sub(Duration::from_secs(age)).unwrap_or(now)
 }
 
-/// Crude registered domain (eTLD+1) — no Public Suffix List. Keeps the last two
-/// labels, or three when the second-to-last is a common second-level under a
-/// two-letter ccTLD (`bbc.co.uk`). Good enough as a *seeding* signal (a wrong
-/// grouping costs one trial); never used for a hard target merge.
+/// Registered domain (eTLD+1) using the compiled Public Suffix List, with a
+/// small-label fallback for unknown/local suffixes. Used only for seeding
+/// boundaries, never for a hard target merge.
 fn registered_domain(host: &str) -> &str {
     let host = host.trim_end_matches('.');
+    if let Some(domain) = psl::domain_str(host) {
+        return domain;
+    }
     let labels: Vec<&str> = host.split('.').collect();
     if labels.len() <= 2 {
         return host;
@@ -661,6 +701,23 @@ fn registered_domain(host: &str) -> &str {
     let start = labels.len() - take;
     let byte_off: usize = labels[..start].iter().map(|l| l.len() + 1).sum();
     &host[byte_off..]
+}
+
+/// Strict ancestors of `host` within its registered domain, nearest first:
+/// `a.b.example.com` -> `["b.example.com", "example.com"]`.
+fn parent_ancestors(host: &str) -> Vec<String> {
+    let host = host.trim_end_matches('.');
+    let reg = registered_domain(host);
+    let labels: Vec<&str> = host.split('.').collect();
+    let reg_labels = reg.split('.').count();
+    if labels.len() <= reg_labels {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(labels.len() - reg_labels);
+    for drop_n in 1..=(labels.len() - reg_labels) {
+        out.push(labels[drop_n..].join("."));
+    }
+    out
 }
 
 /// Order two seed candidates by `StrategyQuality`: retransmit-free-looking
@@ -681,18 +738,33 @@ fn better_seed(a: &StrategyQuality, b: &StrategyQuality) -> std::cmp::Ordering {
 /// network. `map` is the whole session target map (locked by the caller);
 /// `target` is excluded. Layered, most-confident first:
 ///
-/// 1. `DomainSibling` — promoted strategies from the same registered domain.
-/// 2. `HouseStrategy` — the strongest promoted strategies across this network.
-/// 3. `SessionEvidence` — candidates with partial positive evidence on other
+/// 1. `ParentInherited` — the nearest `Active` strict ancestor's strategy,
+///    same IP family. Applied to the subdomain on first contact and verified
+///    by that subdomain's own handshake verdict; failure falls back to an
+///    independent grid sweep.
+/// 2. `DomainSibling` — promoted strategies from the same registered domain.
+/// 3. `HouseStrategy` — the strongest promoted strategies across this network.
+/// 4. `SessionEvidence` — candidates with partial positive evidence on other
 ///    blocked targets in this network. They never skip Probe and keep the normal
 ///    promotion threshold, so one noisy success cannot become a global rule.
 ///
 /// Ids are deduped across layers (first tier wins). No ISP label or cross-ISP
 /// lookup is required for any of these signals.
+#[cfg(test)]
 fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(StrategyId, SeedTier)> {
+    build_seeds_with_parent(map, target).0
+}
+
+/// Returns the seed priority list plus the parent host for every
+/// `ParentInherited` entry so promotion can record `LearnedVia::Inherited`.
+fn build_seeds_with_parent(
+    map: &HashMap<String, TargetState>,
+    target: &str,
+) -> (Vec<(StrategyId, SeedTier)>, HashMap<StrategyId, String>) {
     let (target_host, target_family) = key_family(target);
     let reg = registered_domain(target_host);
     let mut out: Vec<(StrategyId, SeedTier)> = Vec::new();
+    let mut parent_by_id: HashMap<StrategyId, String> = HashMap::new();
     let mut seen: HashSet<StrategyId> = HashSet::new();
 
     let quality_of = |ts: &TargetState, id: StrategyId| -> StrategyQuality {
@@ -701,6 +773,26 @@ fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(Strateg
             .map(|s| s.quality.clone())
             .unwrap_or_default()
     };
+
+    // --- 1. strict parent-domain inheritance (nearest active ancestor) ---
+    for ancestor in parent_ancestors(target_host) {
+        let key = target_key(&ancestor, target_family);
+        let Some(parent) = map.get(&key) else {
+            continue;
+        };
+        if parent.phase != NetPhase::Active {
+            continue;
+        }
+        let Some(id) = parent.active else { continue };
+        if !parent.scores.contains_key(&id) {
+            continue;
+        }
+        if seen.insert(id) {
+            out.push((id, SeedTier::ParentInherited));
+            parent_by_id.insert(id, ancestor);
+        }
+        break;
+    }
 
     // --- 1. domain-sibling promoted strategies ---
     let mut sib: Vec<(StrategyId, StrategyQuality)> = Vec::new();
@@ -828,7 +920,7 @@ fn build_seeds(map: &HashMap<String, TargetState>, target: &str) -> Vec<(Strateg
         }
     }
 
-    out
+    (out, parent_by_id)
 }
 
 /// Lower = less worth keeping under the hard cap.
@@ -1187,6 +1279,176 @@ mod tests {
             a.seed_tier, None,
             "an Active-passthrough sibling has no strategy to seed"
         );
+    }
+
+    #[test]
+    fn parent_strategy_is_inherited_and_verified_by_the_subdomain() {
+        use crate::strategy::DefaultGenerator;
+        let g = DefaultGenerator::new(&EvasionConfig::default());
+        let id0 = g.all()[0].id();
+        let disc = Discovery::new(&EvasionConfig::default());
+
+        let parent = "discord.com";
+        disc.assign(parent, None);
+        disc.record(parent, None, FlowOutcome::DpiReset);
+        let p0 = disc.assign(parent, None);
+        assert_eq!(p0.id, Some(id0));
+        disc.record(parent, p0.id, FlowOutcome::Success);
+        disc.record(parent, p0.id, FlowOutcome::Success);
+        assert_eq!(disc.target_phase(parent), Some(NetPhase::Active));
+
+        let sub = "update.discord.com";
+        let a = disc.assign(sub, None);
+        assert_eq!(a.id, Some(id0));
+        assert_eq!(a.seed_tier, Some(SeedTier::ParentInherited));
+        assert_eq!(disc.target_phase(sub), Some(NetPhase::Discover));
+
+        let (ev, phase) = disc.record(sub, Some(id0), FlowOutcome::Success).unwrap();
+        assert!(
+            matches!(
+                ev,
+                DiscoveryEvent::Promoted {
+                    via_seed: Some(SeedTier::ParentInherited),
+                    after: 1,
+                    ..
+                }
+            ),
+            "got {ev:?}"
+        );
+        assert_eq!(phase, NetPhase::Active);
+        let summary = disc
+            .summary()
+            .into_iter()
+            .find(|t| t.key == sub)
+            .expect("subdomain summary");
+        assert_eq!(
+            summary.learned_via,
+            Some(crate::profile::LearnedVia::Inherited {
+                parent: "discord.com".into()
+            })
+        );
+    }
+
+    #[test]
+    fn failed_parent_inheritance_falls_back_to_independent_grid() {
+        use crate::strategy::DefaultGenerator;
+        let g = DefaultGenerator::new(&EvasionConfig::default());
+        let (id0, id1, id2) = (g.all()[0].id(), g.all()[1].id(), g.all()[2].id());
+        let disc = Discovery::new(&EvasionConfig::default());
+
+        let parent = "example.com";
+        disc.assign(parent, None);
+        disc.record(parent, None, FlowOutcome::DpiReset);
+        // Walk to grid[1] as the parent's strategy.
+        let p0 = disc.assign(parent, None);
+        assert_eq!(p0.id, Some(id0));
+        disc.record(parent, p0.id, FlowOutcome::DpiReset);
+        let p1 = disc.assign(parent, None);
+        assert_eq!(p1.id, Some(id1));
+        disc.record(parent, p1.id, FlowOutcome::Success);
+        disc.record(parent, p1.id, FlowOutcome::Success);
+        assert_eq!(disc.target_phase(parent), Some(NetPhase::Active));
+
+        let sub = "api.example.com";
+        let inherited = disc.assign(sub, None);
+        assert_eq!(inherited.id, Some(id1));
+        assert_eq!(inherited.seed_tier, Some(SeedTier::ParentInherited));
+
+        let (ev, phase) = disc
+            .record(sub, inherited.id, FlowOutcome::DpiReset)
+            .unwrap();
+        assert_eq!(
+            ev,
+            DiscoveryEvent::InheritanceFailed {
+                parent: "example.com".into()
+            }
+        );
+        assert_eq!(phase, NetPhase::Discover);
+        assert_eq!(disc.target_phase(parent), Some(NetPhase::Active));
+
+        // Independent grid sweep starts at grid[0] (not another inherited seed).
+        let nxt = disc.assign(sub, None);
+        assert_eq!(nxt.id, Some(id0));
+        assert_eq!(nxt.seed_tier, None);
+        disc.record(sub, nxt.id, FlowOutcome::DpiReset);
+
+        // grid[1] was ruled out by the failed inheritance, so the sweep moves on.
+        let after = disc.assign(sub, None);
+        assert_eq!(after.id, Some(id2));
+        assert_eq!(after.seed_tier, None);
+        disc.record(sub, after.id, FlowOutcome::Success);
+        disc.record(sub, after.id, FlowOutcome::Success);
+        assert_eq!(disc.target_phase(sub), Some(NetPhase::Active));
+        let summary = disc.summary();
+        let s = summary.iter().find(|t| t.key == sub).unwrap();
+        assert_eq!(s.learned_via, Some(crate::profile::LearnedVia::GridSweep));
+        let p = summary.iter().find(|t| t.key == parent).unwrap();
+        assert!(p.active.is_some());
+        assert_eq!(p.phase, NetPhase::Active);
+    }
+
+    #[test]
+    fn parent_ancestors_respect_registrable_boundary_and_nearest_parent_wins() {
+        use crate::strategy::DefaultGenerator;
+        assert_eq!(
+            parent_ancestors("a.b.example.com"),
+            vec!["b.example.com".to_string(), "example.com".to_string()]
+        );
+        assert!(parent_ancestors("example.com").is_empty());
+        assert!(parent_ancestors("cdn.discord.com").contains(&"discord.com".to_string()));
+        assert!(
+            parent_ancestors("foo.github.io").is_empty(),
+            "github.io is a public suffix; foo.github.io has no parent inside its registrable domain"
+        );
+        assert_eq!(registered_domain("foo.github.io"), "foo.github.io");
+
+        let g = DefaultGenerator::new(&EvasionConfig::default());
+        let (id0, id1) = (g.all()[0].id(), g.all()[1].id());
+        let disc = Discovery::new(&EvasionConfig::default());
+        // Grandparent example.com uses grid[0].
+        disc.assign("example.com", None);
+        disc.record("example.com", None, FlowOutcome::DpiReset);
+        let p0 = disc.assign("example.com", None);
+        assert_eq!(p0.id, Some(id0));
+        disc.record("example.com", p0.id, FlowOutcome::Success);
+        disc.record("example.com", p0.id, FlowOutcome::Success);
+        // Parent a.example.com uses grid[1].
+        let parent = "a.example.com";
+        // The parent itself inherits grid[0] from example.com; make it fail,
+        // then independently learn grid[1] (grid[0] is ruled out).
+        let inh = disc.assign(parent, None);
+        assert_eq!(inh.seed_tier, Some(SeedTier::ParentInherited));
+        disc.record(parent, inh.id, FlowOutcome::DpiReset);
+        let a1 = disc.assign(parent, None);
+        assert_eq!(a1.id, Some(id1));
+        assert_eq!(a1.seed_tier, None);
+        disc.record(parent, a1.id, FlowOutcome::Success);
+        disc.record(parent, a1.id, FlowOutcome::Success);
+        assert_eq!(disc.target_phase(parent), Some(NetPhase::Active));
+
+        // Child inherits from the nearest parent (a.example.com -> grid[1]), not
+        // the grandparent (grid[0]).
+        let child = "x.a.example.com";
+        let c = disc.assign(child, None);
+        assert_eq!(c.id, Some(id1));
+        assert_eq!(c.seed_tier, Some(SeedTier::ParentInherited));
+    }
+
+    #[test]
+    fn parent_inheritance_does_not_cross_ip_family() {
+        let disc = Discovery::new(&EvasionConfig::default());
+        let parent = "example.net";
+        disc.assign(parent, None);
+        disc.record(parent, None, FlowOutcome::DpiReset);
+        let a = disc.assign(parent, None);
+        disc.record(parent, a.id, FlowOutcome::Success);
+        disc.record(parent, a.id, FlowOutcome::Success);
+        assert_eq!(disc.target_phase(parent), Some(NetPhase::Active));
+
+        let child_v6 = "ipv6.example.net|v6";
+        let c = disc.assign(child_v6, None);
+        assert_eq!(c.seed_tier, None, "no IPv4 strategy for an IPv6 subdomain");
+        assert_eq!(disc.target_phase(child_v6), Some(NetPhase::Probe));
     }
 
     #[test]

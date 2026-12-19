@@ -85,6 +85,7 @@ impl LearnedVia {
             LearnedVia::GridSweep => "grid sweep".to_string(),
             LearnedVia::Seed { tier } => {
                 let short = match tier.as_str() {
+                    "parent_inherited" => "parent",
                     "domain_sibling" => "sibling",
                     "house_strategy" => "house",
                     "session_evidence" => "session",

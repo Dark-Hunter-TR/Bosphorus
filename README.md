@@ -174,6 +174,23 @@ A few details that make the sweep practical:
   worst-value-first — so a service running for weeks doesn't grow one record
   per site ever contacted.
 
+### Subdomain inheritance
+
+Targets remain keyed by the exact lowercase SNI host (plus IP family), so every
+subdomain keeps its own evidence. For a new subdomain, Bosphorus looks for the
+nearest `Active` strict ancestor within the same registrable domain (Public
+Suffix List boundary; same IPv4/IPv6 family) and offers that parent's promoted
+strategy as a `ParentInherited` seed on first contact.
+
+The subdomain's own handshake verdict verifies the inheritance: one real
+success promotes the inherited strategy and records
+`learned_via: inherited from <parent>`. A failure (reset, blackhole, TLS error)
+logs `InheritanceFailed`, drops all seeds for that subdomain and runs an
+independent grid sweep; the parent's state is untouched. A previously inherited
+strategy that later demotes on the subdomain is never silently re-inherited.
+Sibling hosts in the same registered domain remain a separate, lower-priority
+seed tier (`DomainSibling`).
+
 ### Per-network memory (NetKey)
 
 Learned state is saved as one JSON file per network. The **NetKey** is a hash

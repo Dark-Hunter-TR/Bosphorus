@@ -74,6 +74,12 @@ pub enum TrialKind {
 /// [`DiscoveryEvent::Promoted`](crate::discovery::DiscoveryEvent::Promoted).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeedTier {
+    /// The promoted strategy of an `Active` strict ancestor domain (for a
+    /// subdomain, the nearest active parent within the same registrable
+    /// domain), same IP family. Inherited on first contact and verified by
+    /// the subdomain's own handshake verdict; a failure drops inheritance and
+    /// falls back to independent discovery for this host.
+    ParentInherited,
     /// The promoted strategy of an `Active` target sharing this target's
     /// registered domain, on the same network. Highest confidence.
     DomainSibling,
@@ -93,6 +99,7 @@ pub enum SeedTier {
 impl SeedTier {
     pub fn as_str(self) -> &'static str {
         match self {
+            SeedTier::ParentInherited => "parent_inherited",
             SeedTier::DomainSibling => "domain_sibling",
             SeedTier::HouseStrategy => "house_strategy",
             SeedTier::SessionEvidence => "session_evidence",
@@ -111,7 +118,7 @@ impl SeedTier {
     /// both keep the default threshold.
     pub fn promote_threshold(self, default: u8) -> u8 {
         match self {
-            SeedTier::DomainSibling | SeedTier::HouseStrategy => 1,
+            SeedTier::ParentInherited | SeedTier::DomainSibling | SeedTier::HouseStrategy => 1,
             SeedTier::SessionEvidence | SeedTier::IspPool => default,
         }
     }
@@ -121,7 +128,10 @@ impl SeedTier {
     /// blocked the same way are very high. `IspPool` is only a cross-network
     /// prior, so it still earns its Probe.
     pub fn is_high_confidence(self) -> bool {
-        matches!(self, SeedTier::DomainSibling | SeedTier::HouseStrategy)
+        matches!(
+            self,
+            SeedTier::ParentInherited | SeedTier::DomainSibling | SeedTier::HouseStrategy
+        )
     }
 }
 
@@ -239,6 +249,12 @@ pub struct TargetState {
     pub last_verified_unix: u64,
     /// Unix seconds of the last failed verdict. `0` = not recorded.
     pub last_failure_unix: u64,
+    /// Candidate inherited from a parent domain: `(strategy id, parent host)`.
+    /// Runtime-only; consumed on the candidate's first success or failure.
+    pub inherited_from: Option<(StrategyId, String)>,
+    /// The inherited parent strategy failed on this subdomain; skip further
+    /// seeds and run independent grid discovery for this target.
+    pub inheritance_failed: bool,
 }
 
 impl TargetState {
@@ -265,6 +281,8 @@ impl TargetState {
             learned_via: None,
             last_verified_unix: 0,
             last_failure_unix: 0,
+            inherited_from: None,
+            inheritance_failed: false,
         }
     }
 
@@ -323,6 +341,8 @@ impl TargetState {
         self.exhausted_attempts = 0;
         self.consecutive_failure = 0;
         self.probation = false;
+        self.inherited_from = None;
+        self.inheritance_failed = false;
     }
 
     /// Release memory a terminal-phase target no longer needs. A full sweep to
@@ -343,6 +363,9 @@ impl TargetState {
         self.in_flight.shrink_to_fit();
         self.seeded.clear();
         self.seeded.shrink_to_fit();
+        if self.phase != NetPhase::Active {
+            self.inherited_from = None;
+        }
     }
 
     /// Highest success-ratio strategy that has at least one success.

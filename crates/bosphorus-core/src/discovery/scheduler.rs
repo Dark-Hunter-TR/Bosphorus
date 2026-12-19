@@ -76,6 +76,9 @@ pub enum DiscoveryEvent {
     },
     /// The active strategy failed too many times; back to discovery.
     Demoted { strategy: String },
+    /// An inherited parent-domain strategy failed on this subdomain; the
+    /// target drops seeds and falls back to independent grid discovery.
+    InheritanceFailed { parent: String },
     /// Every grid candidate was tried and none worked.
     Exhausted { tried: usize },
     /// The exhaustion backoff elapsed; only candidates whose own failure is at
@@ -557,6 +560,10 @@ impl Scheduler {
                             .map(|s| s.strategy.describe())
                             .unwrap_or_default();
                         let was_passthrough = ts.active.is_none();
+                        let was_inherited = matches!(
+                            ts.learned_via,
+                            Some(crate::profile::LearnedVia::Inherited { .. })
+                        );
                         ts.phase = if was_passthrough {
                             NetPhase::Probe
                         } else {
@@ -565,6 +572,12 @@ impl Scheduler {
                         ts.active = None;
                         ts.learned_via = None;
                         ts.reset_evidence();
+                        if was_inherited {
+                            // A previously inherited strategy that later failed
+                            // on this subdomain must not be silently re-inherited;
+                            // re-learn it with the independent grid sweep.
+                            ts.inheritance_failed = true;
+                        }
                         ts.compact(); // active = None -> drops every stale score
                         DiscoveryEvent::Demoted { strategy }
                     } else {

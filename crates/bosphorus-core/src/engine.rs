@@ -1203,6 +1203,12 @@ impl Engine {
             DiscoveryEvent::Demoted { strategy } => {
                 ("warn", format!("active strategy demoted: {strategy}"))
             }
+            DiscoveryEvent::InheritanceFailed { parent } => (
+                "warn",
+                format!(
+                    "inherited strategy from {parent} failed; falling back to independent discovery"
+                ),
+            ),
             DiscoveryEvent::Exhausted { tried } => (
                 "warn",
                 format!("grid exhausted after {tried} candidate(s); no strategy works yet"),
