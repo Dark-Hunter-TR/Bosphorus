@@ -749,14 +749,14 @@ pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
     let mut sink = WinDivertSink { h: Arc::clone(&h) };
     let engine = Arc::new(engine);
 
-    // Tick thread: sweep idle flows + resolve verdict timeouts (~2 Hz).
+    // Tick thread: sweep idle flows + resolve verdict timeouts at Linux parity (4 Hz).
     {
         let engine = Arc::clone(&engine);
         let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
             while !stop.is_stopped() {
                 engine.tick(std::time::Instant::now());
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(Duration::from_millis(250));
             }
         });
     }

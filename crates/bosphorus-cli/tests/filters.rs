@@ -59,21 +59,27 @@ fn the_selective_quic_clause_is_present_and_version_agnostic() {
 }
 
 #[test]
-fn filter_keeps_bare_acks_out_and_includes_inbound_fin() {
+fn filter_matches_linux_tls_prefix_capture_and_includes_inbound_fin() {
     let f = filter::build(&EvasionConfig::default()).expect("build");
     let s = f.main.to_str().unwrap();
     assert!(
-        s.contains(
-            "tcp.Ack and tcp.PayloadLength >= 6 and tcp.Payload[0] == 0x16 \
-             and tcp.Payload[1] == 0x03 and tcp.Payload[2] <= 0x04 and tcp.Payload[5] == 0x01"
-        ),
-        "outbound should require a ClientHello payload: {s}"
+        s.contains("tcp.Ack and tcp.PayloadLength > 0 and tcp.Payload[0] == 0x16"),
+        "Windows must capture the same TLS record prefix as Linux: {s}"
+    );
+    assert!(
+        !s.contains("tcp.PayloadLength >= 6"),
+        "capture must not reject a TLS record whose header is split across TCP segments: {s}"
+    );
+    assert!(
+        !s.contains("tcp.Payload[5] == 0x01"),
+        "the platform filter must not duplicate core ClientHello parsing: {s}"
     );
     assert!(
         s.contains("((tcp.Syn and tcp.Ack) or tcp.Rst or tcp.Fin or"),
         "inbound FIN is a verdict signal: {s}"
     );
-    compile_filter(&f.main, Layer::Network).expect("narrowed main filter accepted by WinDivert");
+    compile_filter(&f.main, Layer::Network)
+        .expect("Linux-parity main filter accepted by WinDivert");
 }
 
 #[test]
