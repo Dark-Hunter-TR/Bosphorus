@@ -745,7 +745,7 @@ pub fn run_engine(opts: EngineOpts) -> anyhow::Result<()> {
         });
     }
 
-    let mut src = WinDivertSource { h: Arc::clone(&h) };
+    let mut src = WinDivertSource::new(Arc::clone(&h));
     let mut sink = WinDivertSink { h: Arc::clone(&h) };
     let engine = Arc::new(engine);
 
