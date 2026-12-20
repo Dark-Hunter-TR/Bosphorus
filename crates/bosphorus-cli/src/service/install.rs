@@ -34,6 +34,7 @@ pub struct Opts {
     pub start_demand: bool,
     pub force: bool,
     pub isp_lookup: Option<bool>,
+    pub expected_hashes: super::source_verify::ExpectedSourceHashes,
 }
 
 pub fn parse_args(args: &[String]) -> anyhow::Result<Opts> {
@@ -54,6 +55,7 @@ pub fn parse_args(args: &[String]) -> anyhow::Result<Opts> {
             .unwrap_or(false),
         force: args.iter().any(|a| a == "--force"),
         isp_lookup,
+        expected_hashes: super::source_verify::ExpectedSourceHashes::from_args(args),
     };
     Ok(opts)
 }
@@ -81,17 +83,12 @@ impl FileBackups {
         }
     }
 
-    fn apply(&mut self, src: &Path, dest: &Path) -> anyhow::Result<()> {
-        super::install_path::ensure_regular_file(src)?;
+    fn apply_bytes(&mut self, bytes: &[u8], dest: &Path) -> anyhow::Result<()> {
         super::install_path::reject_reparse_path(dest)?;
-        if super::install_path::paths_equal(src, dest) {
-            super::install_path::verify_protected_acl(dest)?;
-            return Ok(());
-        }
         if dest.exists() {
             super::install_path::ensure_regular_file(dest)?;
             super::install_path::verify_protected_acl(dest)?;
-            if super::install_path::files_identical(src, dest) {
+            if super::install_path::bytes_identical(dest, bytes) {
                 return Ok(());
             }
             let backup = backup_path(dest);
@@ -117,7 +114,7 @@ impl FileBackups {
                 backup: None,
             });
         }
-        super::install_path::copy_protected_file(src, dest)
+        super::install_path::write_protected_file(bytes, dest)
     }
 
     fn restore(&mut self) -> bool {
@@ -465,6 +462,15 @@ pub fn execute(opts: &Opts) -> ActionReport {
         mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
         return fail(steps, notes, details, e);
     }
+    let source_files =
+        match super::source_verify::SourceFiles::load(&current, &src_dir, &opts.expected_hashes) {
+            Ok(files) => files,
+            Err(detail) => {
+                mark_last(&mut steps, StepStatus::Failed, Some(detail.clone()));
+                let err = anyhow::anyhow!(ui_i18n::action_source_verification_failed(&detail));
+                return fail(steps, notes, details, err);
+            }
+        };
     let dest_dir = match resolve_install_dir(opts) {
         Ok(dir) => dir,
         Err(e) => {
@@ -541,24 +547,23 @@ pub fn execute(opts: &Opts) -> ActionReport {
             ui_i18n::t(UiMsg::ActionStepPrepareFiles),
             StepStatus::Running,
         ));
-        let (dest_exe, mut backups) =
-            match prepare_and_copy_files(opts, &current, &src_dir, &dest_dir) {
-                Ok(pair) => {
-                    mark_last(
-                        &mut steps,
-                        StepStatus::Ok,
-                        Some(dest_dir.display().to_string()),
-                    );
-                    pair
-                }
-                Err(e) => {
-                    mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
-                    let mut ops = RealServiceOps { svc: &svc };
-                    let rollback = restore_existing_with_ops(&mut ops, &existing, &mut || true);
-                    push_rollback_note(&mut notes, &rollback);
-                    return fail(steps, notes, details, e);
-                }
-            };
+        let (dest_exe, mut backups) = match prepare_and_copy_files(opts, &source_files, &dest_dir) {
+            Ok(pair) => {
+                mark_last(
+                    &mut steps,
+                    StepStatus::Ok,
+                    Some(dest_dir.display().to_string()),
+                );
+                pair
+            }
+            Err(e) => {
+                mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+                let mut ops = RealServiceOps { svc: &svc };
+                let rollback = restore_existing_with_ops(&mut ops, &existing, &mut || true);
+                push_rollback_note(&mut notes, &rollback);
+                return fail(steps, notes, details, e);
+            }
+        };
 
         let in_place = super::install_path::paths_equal(&existing.old_path, &dest_exe);
         steps.push(Step::new(
@@ -652,8 +657,7 @@ pub fn execute(opts: &Opts) -> ActionReport {
         ui_i18n::t(UiMsg::ActionStepPrepareFiles),
         StepStatus::Running,
     ));
-    let (dest_exe, mut backups) = match prepare_and_copy_files(opts, &current, &src_dir, &dest_dir)
-    {
+    let (dest_exe, mut backups) = match prepare_and_copy_files(opts, &source_files, &dest_dir) {
         Ok(pair) => {
             mark_last(
                 &mut steps,
@@ -927,18 +931,20 @@ fn prepare_service_data_dirs(opts: &Opts) -> anyhow::Result<()> {
 
 fn prepare_and_copy_files(
     opts: &Opts,
-    current: &Path,
-    src_dir: &Path,
+    source_files: &super::source_verify::SourceFiles,
     dest_dir: &Path,
 ) -> anyhow::Result<(PathBuf, FileBackups)> {
     prepare_service_data_dirs(opts)?;
     super::install_path::prepare_protected_dir(dest_dir)?;
-    let dest_exe = dest_dir.join("bosphorus.exe");
+    let dest_exe = dest_dir.join(super::source_verify::EXE_NAME);
     let mut backups = FileBackups::new();
     let result = (|| -> anyhow::Result<()> {
-        backups.apply(current, &dest_exe)?;
+        backups.apply_bytes(&source_files.exe, &dest_exe)?;
         for file_name in WINDIVERT_COLLATERAL_NAMES {
-            backups.apply(&src_dir.join(file_name), &dest_dir.join(file_name))?;
+            let bytes = source_files
+                .collateral(file_name)
+                .ok_or_else(|| anyhow::anyhow!("missing verified collateral {}", file_name))?;
+            backups.apply_bytes(bytes, &dest_dir.join(file_name))?;
         }
         super::install_path::verify_protected_acl(dest_dir)?;
         preflight_windivert(dest_dir, opts.force)?;
@@ -997,7 +1003,10 @@ fn value_after<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-const WINDIVERT_COLLATERAL_NAMES: &[&str] = &["WinDivert.dll", "WinDivert64.sys"];
+const WINDIVERT_COLLATERAL_NAMES: &[&str] = &[
+    super::source_verify::DLL_NAME,
+    super::source_verify::SYS_NAME,
+];
 
 fn ensure_windivert_collateral_present(dir: &std::path::Path) -> anyhow::Result<()> {
     for file_name in WINDIVERT_COLLATERAL_NAMES {
@@ -1156,6 +1165,7 @@ mod tests {
             start_demand: false,
             force: false,
             isp_lookup: None,
+            expected_hashes: Default::default(),
         }
     }
 

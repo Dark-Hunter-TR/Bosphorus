@@ -683,10 +683,10 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
             "Hizmet günlük dosyaları yalnızca yönetici izniyle okunabilir."
         }
         (En, ServiceLogElevationBody2) => {
-            "Restart this command with administrator permission to view recent logs."
+            "Administrator permission is required to view recent logs."
         }
         (Tr, ServiceLogElevationBody2) => {
-            "Son günlükleri görmek için bu komutu yönetici izniyle yeniden başlatın."
+            "Son günlükleri görmek için yönetici izni gerekir."
         }
         (En, ServiceLogUnavailableTitle) => "Service log unavailable",
         (Tr, ServiceLogUnavailableTitle) => "Hizmet günlüğü kullanılamıyor",
@@ -863,8 +863,12 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, QuicBlockSelective) => "QUIC: HTTP/3 yalnızca sansürlendiği tespit edilen siteler için reddediliyor",
         (En, QuicOff) => "QUIC: left untouched (a blocked site may keep failing over HTTP/3)",
         (Tr, QuicOff) => "QUIC: hiç dokunulmuyor (engelli bir site HTTP/3 üzerinden açılmamaya devam edebilir)",
-        (En, NeedAdmin) => "This command needs an elevated (Administrator) console.",
-        (Tr, NeedAdmin) => "Bu komut yönetici (Administrator) konsol gerektirir.",
+        (En, NeedAdmin) => {
+            "Administrator permission is required, but this non-interactive session cannot show a UAC prompt."
+        }
+        (Tr, NeedAdmin) => {
+            "Yönetici izni gerekli; ancak bu etkileşimsiz oturumda UAC istemi gösterilemiyor."
+        }
         (En, SvcRunNotFromConsole) => "`service run` is the SCM entry point. For an interactive run use `bosphorus --engine`.",
         (Tr, SvcRunNotFromConsole) => "`service run` SCM giriş noktasıdır. Etkileşimli çalışma için `bosphorus --engine` kullanın.",
         (En, SvcNotInstalled) => "Bosphorus service: not installed.",
@@ -1327,11 +1331,8 @@ pub fn connection_access_denied() -> String {
 
 pub fn flash_need_admin() -> String {
     match get() {
-        Lang::En => "Restart this command with administrator permission to connect to the service."
-            .to_string(),
-        Lang::Tr => {
-            "Hizmete bağlanmak için bu komutu yönetici izniyle yeniden başlatın.".to_string()
-        }
+        Lang::En => "Administrator permission is required to connect to the service.".to_string(),
+        Lang::Tr => "Hizmete bağlanmak için yönetici izni gerekir.".to_string(),
     }
 }
 
@@ -1711,15 +1712,11 @@ pub fn action_rejected_clients(count: u32) -> String {
     }
 }
 
-pub fn action_protected_path_error(path: &str) -> String {
-    let path = sanitize_line(path);
+pub fn action_source_verification_failed(detail: &str) -> String {
+    let detail = sanitize_line(detail);
     match get() {
-        Lang::En => format!(
-            "Refusing to launch the elevated helper from a user-writable path: {path}. Run an elevated `service install` to install the service under Program Files."
-        ),
-        Lang::Tr => format!(
-            "Yönetici yardımcısı kullanıcı tarafından yazılabilir bir yoldan başlatılamaz: {path}. Hizmeti Program Files altına kurmak için yönetici olarak `service install` çalıştırın."
-        ),
+        Lang::En => format!("Install source could not be verified: {detail}"),
+        Lang::Tr => format!("Kurulum kaynağı doğrulanamadı: {detail}"),
     }
 }
 
@@ -2232,6 +2229,7 @@ mod tests {
             action_driver_reset_failed(hostile),
             action_driver_path_outside_protected(hostile, hostile),
             action_driver_path_verify_failed(hostile),
+            action_source_verification_failed(hostile),
             plain_isp_line(hostile),
             plain_source_line(hostile),
             plain_asn_line(hostile),

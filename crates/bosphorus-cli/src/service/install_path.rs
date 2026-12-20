@@ -214,6 +214,7 @@ pub fn paths_equal(a: &Path, b: &Path) -> bool {
     normalized_path(a) == normalized_path(b)
 }
 
+#[allow(dead_code)]
 pub fn files_identical(a: &Path, b: &Path) -> bool {
     let (Ok(meta_a), Ok(meta_b)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
         return false;
@@ -240,6 +241,40 @@ pub fn files_identical(a: &Path, b: &Path) -> bool {
     }
 }
 
+pub fn bytes_identical(path: &Path, bytes: &[u8]) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() != bytes.len() as u64 {
+        return false;
+    }
+    std::fs::read(path).is_ok_and(|existing| existing == bytes)
+}
+
+/// Write already-verified bytes to a protected destination, checking reparse
+/// points and ACLs before and after the write.
+pub fn write_protected_file(bytes: &[u8], dst: &Path) -> anyhow::Result<()> {
+    reject_reparse_path(dst)?;
+    if dst.exists() {
+        ensure_regular_file(dst)?;
+        verify_protected_acl(dst)?;
+    }
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(dst)
+        .map_err(|e| anyhow::anyhow!("failed to write {}: {e}", dst.display()))?;
+    file.write_all(bytes)
+        .map_err(|e| anyhow::anyhow!("failed to write {}: {e}", dst.display()))?;
+    file.sync_all()
+        .map_err(|e| anyhow::anyhow!("failed to flush {}: {e}", dst.display()))?;
+    ensure_regular_file(dst)?;
+    verify_protected_acl(dst)?;
+    Ok(())
+}
+
 pub fn prepare_protected_dir(dir: &Path) -> anyhow::Result<()> {
     reject_reparse_path(dir)?;
     let parent = dir
@@ -264,6 +299,7 @@ pub fn prepare_protected_dir(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn copy_protected_file(src: &Path, dst: &Path) -> anyhow::Result<()> {
     ensure_regular_file(src)?;
     reject_reparse_path(dst)?;

@@ -9,6 +9,7 @@ pub(crate) mod install;
 pub(crate) mod install_path;
 mod runner;
 pub(crate) mod security;
+pub(crate) mod source_verify;
 pub(crate) mod status;
 pub(crate) mod uninstall;
 
