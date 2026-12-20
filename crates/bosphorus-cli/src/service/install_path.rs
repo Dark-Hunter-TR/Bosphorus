@@ -214,6 +214,32 @@ pub fn paths_equal(a: &Path, b: &Path) -> bool {
     normalized_path(a) == normalized_path(b)
 }
 
+pub fn files_identical(a: &Path, b: &Path) -> bool {
+    let (Ok(meta_a), Ok(meta_b)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if !meta_a.is_file() || !meta_b.is_file() || meta_a.len() != meta_b.len() {
+        return false;
+    }
+    let (Ok(mut file_a), Ok(mut file_b)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    use std::io::Read;
+    let mut buf_a = [0u8; 64 * 1024];
+    let mut buf_b = [0u8; 64 * 1024];
+    loop {
+        let (Ok(n_a), Ok(n_b)) = (file_a.read(&mut buf_a), file_b.read(&mut buf_b)) else {
+            return false;
+        };
+        if n_a != n_b || buf_a[..n_a] != buf_b[..n_b] {
+            return false;
+        }
+        if n_a == 0 {
+            return true;
+        }
+    }
+}
+
 pub fn prepare_protected_dir(dir: &Path) -> anyhow::Result<()> {
     reject_reparse_path(dir)?;
     let parent = dir

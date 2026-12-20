@@ -264,8 +264,15 @@ pub enum Msg {
     ActionStepVerifyIpc,
     ActionStepHelper,
     ActionStepMigrateService,
+    ActionStepUpdateService,
+    ActionStepResetDriver,
+    ActionStepVerifyDriverPath,
     ActionDetailInstallPath,
+    ActionDetailDriverPath,
     ActionNoteMigrated,
+    ActionNoteUpgradedInPlace,
+    ActionNoteRolledBack,
+    ActionDriverNotRegistered,
     ActionDetailScmState,
     ActionDetailIpcCheck,
     ActionDetailHelperPid,
@@ -279,6 +286,7 @@ pub enum Msg {
     ActionNoteReportInvalid,
     ActionNoteHelperTimeout,
     ActionNoteHelperExited,
+    ActionInstallSuccessWithWarnings,
     ActionDiscoveryWarning,
 }
 
@@ -658,10 +666,24 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, ActionStepHelper) => "Yönetici yardımcısını çalıştır",
         (En, ActionStepMigrateService) => "Migrate service to protected install location",
         (Tr, ActionStepMigrateService) => "Hizmeti korumalı kurulum konumuna taşı",
+        (En, ActionStepUpdateService) => "Update service files in place",
+        (Tr, ActionStepUpdateService) => "Hizmet dosyalarını yerinde güncelle",
+        (En, ActionStepResetDriver) => "Reset WinDivert driver registration",
+        (Tr, ActionStepResetDriver) => "WinDivert sürücü kaydını sıfırla",
+        (En, ActionStepVerifyDriverPath) => "Verify WinDivert driver path",
+        (Tr, ActionStepVerifyDriverPath) => "WinDivert sürücü yolunu doğrula",
         (En, ActionDetailInstallPath) => "Install path",
         (Tr, ActionDetailInstallPath) => "Kurulum yolu",
+        (En, ActionDetailDriverPath) => "WinDivert driver path",
+        (Tr, ActionDetailDriverPath) => "WinDivert sürücü yolu",
         (En, ActionNoteMigrated) => "Existing service migrated to the protected install path.",
         (Tr, ActionNoteMigrated) => "Mevcut hizmet korumalı kurulum yoluna taşındı.",
+        (En, ActionNoteUpgradedInPlace) => "Existing service updated in place.",
+        (Tr, ActionNoteUpgradedInPlace) => "Mevcut hizmet yerinde güncellendi.",
+        (En, ActionNoteRolledBack) => "Previous service configuration and files were restored.",
+        (Tr, ActionNoteRolledBack) => "Önceki hizmet yapılandırması ve dosyaları geri yüklendi.",
+        (En, ActionDriverNotRegistered) => "no existing driver registration",
+        (Tr, ActionDriverNotRegistered) => "mevcut sürücü kaydı yok",
         (En, ActionDetailScmState) => "SCM state",
         (Tr, ActionDetailScmState) => "SCM durumu",
         (En, ActionDetailIpcCheck) => "IPC check",
@@ -708,6 +730,8 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, ActionNoteHelperExited) => {
             "Yönetici yardımcısı rapor olmadan çıktı; bunun yerine SCM durumu kullanıldı."
         }
+        (En, ActionInstallSuccessWithWarnings) => "Service installed and running with warnings.",
+        (Tr, ActionInstallSuccessWithWarnings) => "Hizmet uyarılarla kuruldu ve çalışıyor.",
         (En, ActionDiscoveryWarning) => "Bosphorus runs fully automatically. You may see connection problems on some sites for a while — this is normal: it is searching for the best method for your network. Please give it some time.",
         (Tr, ActionDiscoveryWarning) => "Bosphorus tamamen otomatiktir. Bazı sitelerde erişim problemi yaşayabilirsiniz — bu tamamen normal, sizin için en iyi yöntemi aramaktadır, biraz zaman verin.",
     }
@@ -1398,6 +1422,48 @@ pub fn install_path_not_protected_error(path: &str) -> String {
     }
 }
 
+pub fn action_driver_reset_blocked(path: &str, detail: &str) -> String {
+    let path = sanitize_line(path);
+    let detail = sanitize_line(detail);
+    match get() {
+        Lang::En => format!(
+            "WinDivert driver registration could not be reset (another process may be using it): {path} ({detail})"
+        ),
+        Lang::Tr => format!(
+            "WinDivert sürücü kaydı sıfırlanamadı (başka bir süreç kullanıyor olabilir): {path} ({detail})"
+        ),
+    }
+}
+
+pub fn action_driver_reset_failed(detail: &str) -> String {
+    let detail = sanitize_line(detail);
+    match get() {
+        Lang::En => format!("WinDivert driver registration could not be reset: {detail}"),
+        Lang::Tr => format!("WinDivert sürücü kaydı sıfırlanamadı: {detail}"),
+    }
+}
+
+pub fn action_driver_path_outside_protected(path: &str, expected: &str) -> String {
+    let path = sanitize_line(path);
+    let expected = sanitize_line(expected);
+    match get() {
+        Lang::En => format!(
+            "WinDivert driver path is outside the protected install location: {path} (expected {expected}). Stop other WinDivert applications and run `service install` again."
+        ),
+        Lang::Tr => format!(
+            "WinDivert sürücü yolu korumalı kurulum konumunun dışında: {path} (beklenen {expected}). Diğer WinDivert uygulamalarını durdurup `service install` komutunu yeniden çalıştırın."
+        ),
+    }
+}
+
+pub fn action_driver_path_verify_failed(detail: &str) -> String {
+    let detail = sanitize_line(detail);
+    match get() {
+        Lang::En => format!("WinDivert driver path could not be verified: {detail}"),
+        Lang::Tr => format!("WinDivert sürücü yolu doğrulanamadı: {detail}"),
+    }
+}
+
 pub fn action_helper_timed_out() -> String {
     match get() {
         Lang::En => "Timed out waiting for the elevated helper.".to_string(),
@@ -1663,8 +1729,15 @@ mod tests {
             Msg::ActionStepVerifyIpc,
             Msg::ActionStepHelper,
             Msg::ActionStepMigrateService,
+            Msg::ActionStepUpdateService,
+            Msg::ActionStepResetDriver,
+            Msg::ActionStepVerifyDriverPath,
             Msg::ActionDetailInstallPath,
+            Msg::ActionDetailDriverPath,
             Msg::ActionNoteMigrated,
+            Msg::ActionNoteUpgradedInPlace,
+            Msg::ActionNoteRolledBack,
+            Msg::ActionDriverNotRegistered,
             Msg::ActionDetailScmState,
             Msg::ActionDetailIpcCheck,
             Msg::ActionDetailHelperPid,
@@ -1678,6 +1751,7 @@ mod tests {
             Msg::ActionNoteReportInvalid,
             Msg::ActionNoteHelperTimeout,
             Msg::ActionNoteHelperExited,
+            Msg::ActionInstallSuccessWithWarnings,
             Msg::ActionDiscoveryWarning,
         ];
         for msg in all {
@@ -1756,6 +1830,25 @@ mod tests {
             text(Lang::Tr, Msg::ActionDetailHelperPid),
             "Yönetici yardımcısı PID"
         );
+        assert_eq!(
+            text(Lang::Tr, Msg::ActionStepResetDriver),
+            "WinDivert sürücü kaydını sıfırla"
+        );
+        assert_eq!(
+            text(Lang::Tr, Msg::ActionStepVerifyDriverPath),
+            "WinDivert sürücü yolunu doğrula"
+        );
+        assert_eq!(
+            text(Lang::Tr, Msg::ActionStepUpdateService),
+            "Hizmet dosyalarını yerinde güncelle"
+        );
+        assert_eq!(
+            with_test_lang(Lang::Tr, || action_driver_path_outside_protected(
+                "C:\\dist\\WinDivert64.sys",
+                "C:\\Program Files\\Bosphorus\\WinDivert64.sys"
+            )),
+            "WinDivert sürücü yolu korumalı kurulum konumunun dışında: C:\\dist\\WinDivert64.sys (beklenen C:\\Program Files\\Bosphorus\\WinDivert64.sys). Diğer WinDivert uygulamalarını durdurup `service install` komutunu yeniden çalıştırın."
+        );
     }
 
     #[test]
@@ -1768,6 +1861,10 @@ mod tests {
             connection_lost(hostile),
             connection_access_denied(hostile),
             logs_scope_site(hostile),
+            action_driver_reset_blocked(hostile, hostile),
+            action_driver_reset_failed(hostile),
+            action_driver_path_outside_protected(hostile, hostile),
+            action_driver_path_verify_failed(hostile),
             plain_isp_line(hostile),
             plain_source_line(hostile),
             plain_asn_line(hostile),

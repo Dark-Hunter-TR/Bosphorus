@@ -2,14 +2,20 @@
 //!    [--profile-dir <p>] [--install-dir <p>] [--start auto|demand] [--force]`
 
 use std::ffi::{CString, OsStr, OsString};
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bosphorus_core::config::QuicPolicy;
 use bosphorus_ui::action_report::{ActionOutcome, ActionReport};
 use bosphorus_ui::components::{Step, StepStatus};
 use bosphorus_ui::i18n::{self as ui_i18n, Msg as UiMsg};
-
+use windows::core::{PCSTR, PCWSTR};
+use windows::Win32::Foundation::{GetLastError, HANDLE, HMODULE, INVALID_HANDLE_VALUE};
+use windows::Win32::System::LibraryLoader::{
+    FreeLibrary, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+    LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows_service::service::{
     ServiceAccess, ServiceAction, ServiceActionType, ServiceConfig, ServiceErrorControl,
     ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState,
@@ -17,7 +23,7 @@ use windows_service::service::{
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
-use bosphorus_divert::{DivertError, Layer, OpenFlags, WinDivertHandle};
+use super::driver::{DriverPathCheck, DriverResetOutcome};
 
 pub struct Opts {
     pub lang: crate::i18n::Lang,
@@ -57,6 +63,358 @@ struct ExistingService {
     old_path: PathBuf,
     old_args: Vec<OsString>,
     was_running: bool,
+}
+
+struct FileChange {
+    dest: PathBuf,
+    backup: Option<PathBuf>,
+}
+
+struct FileBackups {
+    changes: Vec<FileChange>,
+}
+
+impl FileBackups {
+    fn new() -> Self {
+        Self {
+            changes: Vec::new(),
+        }
+    }
+
+    fn apply(&mut self, src: &Path, dest: &Path) -> anyhow::Result<()> {
+        super::install_path::ensure_regular_file(src)?;
+        super::install_path::reject_reparse_path(dest)?;
+        if super::install_path::paths_equal(src, dest) {
+            super::install_path::verify_protected_acl(dest)?;
+            return Ok(());
+        }
+        if dest.exists() {
+            super::install_path::ensure_regular_file(dest)?;
+            super::install_path::verify_protected_acl(dest)?;
+            if super::install_path::files_identical(src, dest) {
+                return Ok(());
+            }
+            let backup = backup_path(dest);
+            if backup.exists() {
+                std::fs::remove_file(&backup).map_err(|e| {
+                    anyhow::anyhow!("failed to remove stale backup {}: {e}", backup.display())
+                })?;
+            }
+            std::fs::copy(dest, &backup).map_err(|e| {
+                anyhow::anyhow!(
+                    "failed to back up {} to {}: {e}",
+                    dest.display(),
+                    backup.display()
+                )
+            })?;
+            self.changes.push(FileChange {
+                dest: dest.to_path_buf(),
+                backup: Some(backup),
+            });
+        } else {
+            self.changes.push(FileChange {
+                dest: dest.to_path_buf(),
+                backup: None,
+            });
+        }
+        super::install_path::copy_protected_file(src, dest)
+    }
+
+    fn restore(&mut self) -> bool {
+        let mut ok = true;
+        for change in self.changes.drain(..).rev() {
+            match change.backup {
+                Some(backup) => {
+                    if std::fs::copy(&backup, &change.dest).is_err() {
+                        ok = false;
+                    }
+                    if std::fs::remove_file(&backup).is_err() {
+                        ok = false;
+                    }
+                }
+                None => {
+                    if let Err(e) = std::fs::remove_file(&change.dest) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            ok = false;
+                        }
+                    }
+                }
+            }
+        }
+        ok
+    }
+
+    fn commit(mut self) {
+        for change in self.changes.drain(..) {
+            if let Some(backup) = change.backup {
+                let _ = std::fs::remove_file(backup);
+            }
+        }
+    }
+}
+
+fn backup_path(dest: &Path) -> PathBuf {
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    dest.with_file_name(format!(".{name}.{}-{stamp}.bak", std::process::id()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateStage {
+    Configure,
+    Start,
+    Wait,
+}
+
+#[derive(Debug, Default)]
+struct RollbackOutcome {
+    config_restored: bool,
+    files_restored: bool,
+}
+
+struct UpdateFailure {
+    stage: UpdateStage,
+    detail: String,
+    summary: String,
+    rollback: RollbackOutcome,
+}
+
+trait ServiceUpdateOps {
+    fn change_config(&mut self, info: &ServiceInfo) -> Result<(), String>;
+    fn start(&mut self) -> Result<(), String>;
+    fn stop(&mut self) -> Result<(), String>;
+    fn poll_state(
+        &mut self,
+        target: super::authority::ScmTarget,
+        timeout: Duration,
+    ) -> (bool, String);
+}
+
+struct RealServiceOps<'a> {
+    svc: &'a windows_service::service::Service,
+}
+
+impl ServiceUpdateOps for RealServiceOps<'_> {
+    fn change_config(&mut self, info: &ServiceInfo) -> Result<(), String> {
+        self.svc
+            .change_config(info)
+            .map_err(|e| super::map_scm_err(e).to_string())
+    }
+
+    fn start(&mut self) -> Result<(), String> {
+        self.svc
+            .start::<&OsStr>(&[])
+            .map_err(|e| super::map_scm_err(e).to_string())
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        self.svc
+            .stop()
+            .map(|_| ())
+            .map_err(|e| super::map_scm_err(e).to_string())
+    }
+
+    fn poll_state(
+        &mut self,
+        target: super::authority::ScmTarget,
+        timeout: Duration,
+    ) -> (bool, String) {
+        let poll = super::authority::poll_scm_state(target, timeout);
+        let text = match &poll.state {
+            Ok(state) => state.label(),
+            Err(e) => e.clone(),
+        };
+        (poll.matched, text)
+    }
+}
+
+fn restore_existing_with_ops<O: ServiceUpdateOps, F: FnMut() -> bool>(
+    ops: &mut O,
+    existing: &ExistingService,
+    restore_files: &mut F,
+) -> RollbackOutcome {
+    let _ = ops.stop();
+    let _ = ops.poll_state(super::authority::ScmTarget::Stopped, Duration::from_secs(5));
+    let old_info = service_info_from_existing(
+        &existing.config,
+        existing.old_path.clone(),
+        existing.old_args.clone(),
+    );
+    let config_restored = ops.change_config(&old_info).is_ok();
+    let files_restored = restore_files();
+    if existing.was_running {
+        let _ = ops.start();
+    }
+    RollbackOutcome {
+        config_restored,
+        files_restored,
+    }
+}
+
+fn apply_existing_update<O: ServiceUpdateOps, F: FnMut() -> bool>(
+    ops: &mut O,
+    existing: &ExistingService,
+    new_info: &ServiceInfo,
+    restore_files: &mut F,
+) -> Result<String, UpdateFailure> {
+    if let Err(message) = ops.change_config(new_info) {
+        let rollback = restore_existing_with_ops(ops, existing, restore_files);
+        return Err(UpdateFailure {
+            stage: UpdateStage::Configure,
+            detail: message.clone(),
+            summary: message,
+            rollback,
+        });
+    }
+    if let Err(message) = ops.start() {
+        let rollback = restore_existing_with_ops(ops, existing, restore_files);
+        return Err(UpdateFailure {
+            stage: UpdateStage::Start,
+            detail: message.clone(),
+            summary: message,
+            rollback,
+        });
+    }
+    let (matched, state_text) = ops.poll_state(
+        super::authority::ScmTarget::Running,
+        Duration::from_secs(15),
+    );
+    if matched {
+        Ok(state_text)
+    } else {
+        let summary = ui_i18n::action_scm_summary(&state_text);
+        let rollback = restore_existing_with_ops(ops, existing, restore_files);
+        Err(UpdateFailure {
+            stage: UpdateStage::Wait,
+            detail: state_text,
+            summary,
+            rollback,
+        })
+    }
+}
+
+fn push_rollback_note(notes: &mut Vec<String>, rollback: &RollbackOutcome) {
+    if rollback.config_restored && rollback.files_restored {
+        notes.push(ui_i18n::t(UiMsg::ActionNoteRolledBack).to_string());
+    }
+}
+
+fn finish_install_report(
+    action: String,
+    steps: Vec<Step>,
+    details: Vec<(String, String)>,
+    notes: Vec<String>,
+    warning: bool,
+) -> ActionReport {
+    ActionReport {
+        action,
+        outcome: if warning {
+            ActionOutcome::Warning
+        } else {
+            ActionOutcome::Success
+        },
+        summary: ui_i18n::t(if warning {
+            UiMsg::ActionInstallSuccessWithWarnings
+        } else {
+            UiMsg::ActionInstallSuccess
+        })
+        .to_string(),
+        steps,
+        details,
+        notes,
+    }
+}
+
+fn run_driver_reset_step(steps: &mut Vec<Step>, notes: &mut Vec<String>) -> bool {
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepResetDriver),
+        StepStatus::Running,
+    ));
+    match super::driver::reset_driver_registration() {
+        DriverResetOutcome::NotRegistered => {
+            mark_last(
+                steps,
+                StepStatus::Ok,
+                Some(ui_i18n::t(UiMsg::ActionDriverNotRegistered).to_string()),
+            );
+            false
+        }
+        DriverResetOutcome::Reset { previous_path, .. } => {
+            mark_last(
+                steps,
+                StepStatus::Ok,
+                Some(previous_path.display().to_string()),
+            );
+            false
+        }
+        DriverResetOutcome::Blocked { path, detail } => {
+            let path_text = path.as_ref().map(|p| p.display().to_string());
+            mark_last(
+                steps,
+                StepStatus::Failed,
+                Some(path_text.clone().unwrap_or_else(|| detail.clone())),
+            );
+            if let Some(path_text) = path_text {
+                notes.push(ui_i18n::action_driver_reset_blocked(&path_text, &detail));
+            } else {
+                notes.push(ui_i18n::action_driver_reset_failed(&detail));
+            }
+            true
+        }
+        DriverResetOutcome::Failed { detail } => {
+            mark_last(steps, StepStatus::Failed, Some(detail.clone()));
+            notes.push(ui_i18n::action_driver_reset_failed(&detail));
+            true
+        }
+    }
+}
+
+fn run_driver_path_check_step(
+    steps: &mut Vec<Step>,
+    notes: &mut Vec<String>,
+    details: &mut Vec<(String, String)>,
+    expected_sys: &Path,
+) -> bool {
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepVerifyDriverPath),
+        StepStatus::Running,
+    ));
+    match super::driver::check_driver_path(expected_sys) {
+        DriverPathCheck::Protected { path } => {
+            let text = path.display().to_string();
+            mark_last(steps, StepStatus::Ok, Some(text.clone()));
+            details.push((ui_i18n::t(UiMsg::ActionDetailDriverPath).to_string(), text));
+            false
+        }
+        DriverPathCheck::OutsideProtected { path, expected } => {
+            let path_text = path.display().to_string();
+            mark_last(steps, StepStatus::Failed, Some(path_text.clone()));
+            details.push((
+                ui_i18n::t(UiMsg::ActionDetailDriverPath).to_string(),
+                path_text.clone(),
+            ));
+            notes.push(ui_i18n::action_driver_path_outside_protected(
+                &path_text,
+                &expected.display().to_string(),
+            ));
+            true
+        }
+        DriverPathCheck::Missing { detail } | DriverPathCheck::QueryFailed { detail } => {
+            mark_last(steps, StepStatus::Failed, Some(detail.clone()));
+            details.push((
+                ui_i18n::t(UiMsg::ActionDetailDriverPath).to_string(),
+                detail.clone(),
+            ));
+            notes.push(ui_i18n::action_driver_path_verify_failed(&detail));
+            true
+        }
+    }
 }
 
 pub fn execute(opts: &Opts) -> ActionReport {
@@ -126,6 +484,8 @@ pub fn execute(opts: &Opts) -> ActionReport {
         StepStatus::Ok,
         Some(dest_dir.display().to_string()),
     );
+    let expected_driver = super::driver::expected_driver_path(&dest_dir);
+    let mut warning = false;
 
     if let Some(mut existing) = existing {
         steps.push(Step::new(
@@ -173,28 +533,40 @@ pub fn execute(opts: &Opts) -> ActionReport {
             );
         }
 
+        if run_driver_reset_step(&mut steps, &mut notes) {
+            warning = true;
+        }
+
         steps.push(Step::new(
             ui_i18n::t(UiMsg::ActionStepPrepareFiles),
             StepStatus::Running,
         ));
-        let dest_exe = match prepare_and_copy_files(opts, &current, &src_dir, &dest_dir) {
-            Ok(exe) => {
-                mark_last(
-                    &mut steps,
-                    StepStatus::Ok,
-                    Some(dest_dir.display().to_string()),
-                );
-                exe
-            }
-            Err(e) => {
-                mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
-                rollback_existing(&svc, &existing);
-                return fail(steps, notes, details, e);
-            }
-        };
+        let (dest_exe, mut backups) =
+            match prepare_and_copy_files(opts, &current, &src_dir, &dest_dir) {
+                Ok(pair) => {
+                    mark_last(
+                        &mut steps,
+                        StepStatus::Ok,
+                        Some(dest_dir.display().to_string()),
+                    );
+                    pair
+                }
+                Err(e) => {
+                    mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+                    let mut ops = RealServiceOps { svc: &svc };
+                    let rollback = restore_existing_with_ops(&mut ops, &existing, &mut || true);
+                    push_rollback_note(&mut notes, &rollback);
+                    return fail(steps, notes, details, e);
+                }
+            };
 
+        let in_place = super::install_path::paths_equal(&existing.old_path, &dest_exe);
         steps.push(Step::new(
-            ui_i18n::t(UiMsg::ActionStepMigrateService),
+            ui_i18n::t(if in_place {
+                UiMsg::ActionStepUpdateService
+            } else {
+                UiMsg::ActionStepMigrateService
+            }),
             StepStatus::Running,
         ));
         let info = service_info_from_existing(
@@ -202,64 +574,93 @@ pub fn execute(opts: &Opts) -> ActionReport {
             dest_exe.clone(),
             existing.old_args.clone(),
         );
-        if let Err(e) = svc.change_config(&info) {
-            let mapped = super::map_scm_err(e);
-            mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
-            rollback_existing(&svc, &existing);
-            return fail(steps, notes, details, mapped);
-        }
-        mark_last(&mut steps, StepStatus::Ok, None);
-
-        steps.push(Step::new(
-            ui_i18n::t(UiMsg::ActionStepStartService),
-            StepStatus::Running,
-        ));
-        if let Err(e) = svc.start::<&OsStr>(&[]) {
-            let mapped = super::map_scm_err(e);
-            mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
-            rollback_existing(&svc, &existing);
-            return fail(steps, notes, details, mapped);
-        }
-        mark_last(&mut steps, StepStatus::Ok, None);
-        if let Err(e) = wait_for_state(
-            &mut steps,
-            super::authority::ScmTarget::Running,
-            Duration::from_secs(15),
-        ) {
-            rollback_existing(&svc, &existing);
-            return fail(steps, notes, details, e);
-        }
-
-        details.push((
-            ui_i18n::t(UiMsg::ActionDetailInstallPath).to_string(),
-            dest_exe.display().to_string(),
-        ));
-        if !super::install_path::paths_equal(&existing.old_path, &dest_exe) {
-            notes.push(ui_i18n::t(UiMsg::ActionNoteMigrated).to_string());
-        }
-        notes.push(ui_i18n::action_install_verification());
-        return ActionReport {
-            action: title,
-            outcome: ActionOutcome::Success,
-            summary: ui_i18n::t(UiMsg::ActionInstallSuccess).to_string(),
-            steps,
-            details,
-            notes,
+        let mut ops = RealServiceOps { svc: &svc };
+        let update_result = {
+            let mut restore = || backups.restore();
+            apply_existing_update(&mut ops, &existing, &info, &mut restore)
         };
+        match update_result {
+            Ok(state_text) => {
+                mark_last(&mut steps, StepStatus::Ok, None);
+                steps.push(Step::new(
+                    ui_i18n::t(UiMsg::ActionStepStartService),
+                    StepStatus::Ok,
+                ));
+                steps.push(
+                    Step::new(ui_i18n::t(UiMsg::ActionStepWaitState), StepStatus::Ok)
+                        .with_detail(state_text),
+                );
+                backups.commit();
+                details.push((
+                    ui_i18n::t(UiMsg::ActionDetailInstallPath).to_string(),
+                    dest_exe.display().to_string(),
+                ));
+                if in_place {
+                    notes.push(ui_i18n::t(UiMsg::ActionNoteUpgradedInPlace).to_string());
+                } else {
+                    notes.push(ui_i18n::t(UiMsg::ActionNoteMigrated).to_string());
+                }
+                if run_driver_path_check_step(
+                    &mut steps,
+                    &mut notes,
+                    &mut details,
+                    &expected_driver,
+                ) {
+                    warning = true;
+                }
+                notes.push(ui_i18n::action_install_verification());
+                return finish_install_report(title, steps, details, notes, warning);
+            }
+            Err(failure) => {
+                match failure.stage {
+                    UpdateStage::Configure => {
+                        mark_last(&mut steps, StepStatus::Failed, Some(failure.detail));
+                    }
+                    UpdateStage::Start => {
+                        mark_last(&mut steps, StepStatus::Ok, None);
+                        steps.push(
+                            Step::new(
+                                ui_i18n::t(UiMsg::ActionStepStartService),
+                                StepStatus::Failed,
+                            )
+                            .with_detail(failure.detail),
+                        );
+                    }
+                    UpdateStage::Wait => {
+                        mark_last(&mut steps, StepStatus::Ok, None);
+                        steps.push(Step::new(
+                            ui_i18n::t(UiMsg::ActionStepStartService),
+                            StepStatus::Ok,
+                        ));
+                        steps.push(
+                            Step::new(ui_i18n::t(UiMsg::ActionStepWaitState), StepStatus::Failed)
+                                .with_detail(failure.detail),
+                        );
+                    }
+                }
+                push_rollback_note(&mut notes, &failure.rollback);
+                return fail(steps, notes, details, anyhow::anyhow!(failure.summary));
+            }
+        }
+    }
+
+    if run_driver_reset_step(&mut steps, &mut notes) {
+        warning = true;
     }
 
     steps.push(Step::new(
         ui_i18n::t(UiMsg::ActionStepPrepareFiles),
         StepStatus::Running,
     ));
-    let dest_exe = match prepare_and_copy_files(opts, &current, &src_dir, &dest_dir) {
-        Ok(exe) => {
+    let (dest_exe, mut backups) = match prepare_and_copy_files(opts, &current, &src_dir, &dest_dir)
+    {
+        Ok(pair) => {
             mark_last(
                 &mut steps,
                 StepStatus::Ok,
                 Some(dest_dir.display().to_string()),
             );
-            exe
+            pair
         }
         Err(e) => {
             mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
@@ -313,6 +714,7 @@ pub fn execute(opts: &Opts) -> ActionReport {
         }
         Err(e) => {
             mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+            backups.restore();
             return fail(steps, notes, details, e);
         }
     };
@@ -331,6 +733,7 @@ pub fn execute(opts: &Opts) -> ActionReport {
                 super::map_scm_err(del_err)
             ),
         };
+        backups.restore();
         mark_last(&mut steps, StepStatus::Failed, Some(start_err.to_string()));
         return fail(steps, notes, details, anyhow::anyhow!(summary));
     }
@@ -340,21 +743,25 @@ pub fn execute(opts: &Opts) -> ActionReport {
         super::authority::ScmTarget::Running,
         Duration::from_secs(15),
     ) {
+        let _ = svc.stop();
+        let _ = super::authority::poll_scm_state(
+            super::authority::ScmTarget::Stopped,
+            Duration::from_secs(5),
+        );
+        let _ = svc.delete();
+        backups.restore();
         return fail(steps, notes, details, e);
     }
+    backups.commit();
     details.push((
         ui_i18n::t(UiMsg::ActionDetailInstallPath).to_string(),
         dest_exe.display().to_string(),
     ));
-    notes.push(ui_i18n::action_install_verification());
-    ActionReport {
-        action: title,
-        outcome: ActionOutcome::Success,
-        summary: ui_i18n::t(UiMsg::ActionInstallSuccess).to_string(),
-        steps,
-        details,
-        notes,
+    if run_driver_path_check_step(&mut steps, &mut notes, &mut details, &expected_driver) {
+        warning = true;
     }
+    notes.push(ui_i18n::action_install_verification());
+    finish_install_report(title, steps, details, notes, warning)
 }
 
 fn apply_default_failure_actions(svc: &windows_service::service::Service) {
@@ -475,23 +882,6 @@ fn service_info_from_existing(
     }
 }
 
-fn rollback_existing(svc: &windows_service::service::Service, existing: &ExistingService) {
-    let old_info = service_info_from_existing(
-        &existing.config,
-        existing.old_path.clone(),
-        existing.old_args.clone(),
-    );
-    let _ = svc.stop();
-    let _ = super::authority::poll_scm_state(
-        super::authority::ScmTarget::Stopped,
-        Duration::from_secs(5),
-    );
-    let _ = svc.change_config(&old_info);
-    if existing.was_running {
-        let _ = svc.start::<&OsStr>(&[]);
-    }
-}
-
 fn resolve_install_dir(opts: &Opts) -> anyhow::Result<PathBuf> {
     if let Some(dir) = &opts.install_dir {
         if dir.as_os_str().to_string_lossy().trim().is_empty() {
@@ -536,20 +926,25 @@ fn prepare_and_copy_files(
     current: &Path,
     src_dir: &Path,
     dest_dir: &Path,
-) -> anyhow::Result<PathBuf> {
+) -> anyhow::Result<(PathBuf, FileBackups)> {
     prepare_service_data_dirs(opts)?;
     super::install_path::prepare_protected_dir(dest_dir)?;
     let dest_exe = dest_dir.join("bosphorus.exe");
-    super::install_path::copy_protected_file(current, &dest_exe)?;
-    for file_name in WINDIVERT_COLLATERAL_NAMES {
-        super::install_path::copy_protected_file(
-            &src_dir.join(file_name),
-            &dest_dir.join(file_name),
-        )?;
+    let mut backups = FileBackups::new();
+    let result = (|| -> anyhow::Result<()> {
+        backups.apply(current, &dest_exe)?;
+        for file_name in WINDIVERT_COLLATERAL_NAMES {
+            backups.apply(&src_dir.join(file_name), &dest_dir.join(file_name))?;
+        }
+        super::install_path::verify_protected_acl(dest_dir)?;
+        preflight_windivert(dest_dir, opts.force)?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        backups.restore();
+        return Err(e);
     }
-    super::install_path::verify_protected_acl(dest_dir)?;
-    preflight_windivert(dest_dir, opts.force)?;
-    Ok(dest_exe)
+    Ok((dest_exe, backups))
 }
 
 /// The `service run` argv the SCM launches the service with. Kept separate
@@ -651,48 +1046,95 @@ fn is_absolute_local_service_path(path: &std::path::Path) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
-/// Try to load the WinDivert driver right here. If it fails now, the SYSTEM
-/// service would fail the same way at boot with no visible error.
+/// Try to load the WinDivert driver from the protected install directory.
+/// Loading the copied `WinDivert.dll` by full path makes WinDivert resolve its
+/// colocated `WinDivert64.sys` from that directory when it creates the driver
+/// service, instead of the installer's original extraction directory.
 ///
-/// B7: run the open in the same directory context the installed service will use
-/// (where the service exe and verified WinDivert collateral live) so WinDivert's
-/// colocated DLL/driver lookup matches the installed artifacts, not the installer's
-/// current process directory.
+/// If it fails now, the SYSTEM service would fail the same way at boot with no
+/// visible error.
 fn preflight_windivert(collateral_dir: &std::path::Path, force: bool) -> anyhow::Result<()> {
-    // A filter that matches ~nothing — exercises driver load without touching
-    // real traffic.
-    let filter = CString::new("tcp.DstPort == 65535 and tcp.SrcPort == 65534").unwrap();
-    let prev_cwd = std::env::current_dir().ok();
-    let _ = std::env::set_current_dir(collateral_dir);
-    let res = WinDivertHandle::open(&filter, Layer::Network, 0, OpenFlags::new());
-    if let Some(prev) = prev_cwd {
-        let _ = std::env::set_current_dir(prev);
-    }
-    match res {
-        Ok(h) => {
-            drop(h);
+    match preflight_windivert_open(collateral_dir) {
+        Ok(()) => Ok(()),
+        Err(msg) if force => {
+            eprintln!("{}", crate::i18n::preflight_warn_forced(&msg));
             Ok(())
         }
-        Err(DivertError::Open(e)) if force => {
-            eprintln!("{}", crate::i18n::preflight_warn_forced(&e.to_string()));
-            Ok(())
-        }
-        Err(DivertError::Open(e)) => {
-            anyhow::bail!(
-                "{} (checked in service/install directory: {})",
-                crate::i18n::preflight_fail(&e.to_string()),
-                collateral_dir.display()
-            )
-        }
-        Err(e) if force => {
-            eprintln!("pre-flight: {e} (--force)");
-            Ok(())
-        }
-        Err(e) => anyhow::bail!(
-            "pre-flight WinDivertOpen: {e} (checked in service/install directory: {})",
+        Err(msg) => anyhow::bail!(
+            "{} (checked in service/install directory: {})",
+            crate::i18n::preflight_fail(&msg),
             collateral_dir.display()
         ),
     }
+}
+
+type WinDivertOpenFn = unsafe extern "system" fn(*const i8, i32, i16, u64) -> HANDLE;
+type WinDivertCloseFn = unsafe extern "system" fn(HANDLE) -> windows::Win32::Foundation::BOOL;
+
+fn preflight_windivert_open(collateral_dir: &Path) -> Result<(), String> {
+    let dll = collateral_dir.join("WinDivert.dll");
+    super::install_path::ensure_regular_file(&dll).map_err(|e| e.to_string())?;
+    let wide_dll: Vec<u16> = dll
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let module = unsafe {
+        LoadLibraryExW(
+            PCWSTR(wide_dll.as_ptr()),
+            HANDLE::default(),
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    }
+    .map_err(|e| format!("could not load {}: {e}", dll.display()))?;
+    let result = preflight_with_loaded_module(module, &dll);
+    unsafe {
+        let _ = FreeLibrary(module);
+    }
+    result
+}
+
+fn preflight_with_loaded_module(module: HMODULE, dll: &Path) -> Result<(), String> {
+    let open_proc = unsafe {
+        GetProcAddress(
+            module,
+            PCSTR::from_raw(c"WinDivertOpen".as_ptr() as *const u8),
+        )
+    };
+    let Some(open_proc) = open_proc else {
+        return Err(format!(
+            "WinDivertOpen export missing from {}",
+            dll.display()
+        ));
+    };
+    let open: WinDivertOpenFn = unsafe { std::mem::transmute(open_proc) };
+    let close_proc = unsafe {
+        GetProcAddress(
+            module,
+            PCSTR::from_raw(c"WinDivertClose".as_ptr() as *const u8),
+        )
+    };
+    let Some(close_proc) = close_proc else {
+        return Err(format!(
+            "WinDivertClose export missing from {}",
+            dll.display()
+        ));
+    };
+    let close: WinDivertCloseFn = unsafe { std::mem::transmute(close_proc) };
+
+    // A filter that matches ~nothing — exercises driver load without touching
+    // real traffic.
+    let filter = CString::new("tcp.DstPort == 65535 and tcp.SrcPort == 65534").unwrap();
+    let handle = unsafe { open(filter.as_ptr(), 0, 0, 0) };
+    if handle == INVALID_HANDLE_VALUE || handle.0 == 0 {
+        let err = unsafe { GetLastError() };
+        return Err(format!(
+            "WinDivertOpen failed: Win32 error {} (0x{:08X})",
+            err.0, err.0
+        ));
+    }
+    let _ = unsafe { close(handle) };
+    Ok(())
 }
 
 #[cfg(test)]
@@ -836,6 +1278,227 @@ mod tests {
         assert_eq!(info.launch_arguments, args);
         assert_eq!(info.start_type, ServiceStartType::AutoStart);
         assert_eq!(info.account_name, Some(OsString::from("LocalSystem")));
+    }
+
+    #[test]
+    fn existing_service_at_protected_path_is_an_in_place_upgrade() {
+        let dest = PathBuf::from(r"C:\Program Files\Bosphorus\bosphorus.exe");
+        assert!(super::super::install_path::paths_equal(
+            Path::new(r"c:\program files\bosphorus\BOSPHORUS.EXE"),
+            &dest
+        ));
+        assert!(!super::super::install_path::paths_equal(
+            Path::new(r"C:\dist\bosphorus.exe"),
+            &dest
+        ));
+    }
+
+    #[derive(Default)]
+    struct FakeUpdateOps {
+        configs: Vec<ServiceInfo>,
+        events: Vec<String>,
+        start_calls: usize,
+        fail_start_call: Option<usize>,
+        fail_wait_running: bool,
+        fail_config_call: Option<usize>,
+    }
+
+    impl ServiceUpdateOps for FakeUpdateOps {
+        fn change_config(&mut self, info: &ServiceInfo) -> Result<(), String> {
+            self.events
+                .push(format!("change_config:{}", info.executable_path.display()));
+            let call = self.configs.len() + 1;
+            self.configs.push(info.clone());
+            if self.fail_config_call == Some(call) {
+                Err("config denied".into())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn start(&mut self) -> Result<(), String> {
+            self.start_calls += 1;
+            self.events.push(format!("start:{}", self.start_calls));
+            if self.fail_start_call == Some(self.start_calls) {
+                Err("start denied".into())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn stop(&mut self) -> Result<(), String> {
+            self.events.push("stop".into());
+            Ok(())
+        }
+
+        fn poll_state(
+            &mut self,
+            target: super::super::authority::ScmTarget,
+            _timeout: Duration,
+        ) -> (bool, String) {
+            match target {
+                super::super::authority::ScmTarget::Running => {
+                    if self.fail_wait_running {
+                        self.events.push("poll_running:false".into());
+                        (false, "Stopped".into())
+                    } else {
+                        self.events.push("poll_running:true".into());
+                        (true, "Running".into())
+                    }
+                }
+                super::super::authority::ScmTarget::Stopped => {
+                    self.events.push("poll_stopped".into());
+                    (true, "Stopped".into())
+                }
+                super::super::authority::ScmTarget::NotInstalled => {
+                    self.events.push("poll_not_installed".into());
+                    (true, "Not installed".into())
+                }
+            }
+        }
+    }
+
+    fn existing_service_fixture() -> ExistingService {
+        let args = vec![
+            OsString::from("service"),
+            OsString::from("run"),
+            OsString::from("--lang"),
+            OsString::from("tr"),
+            OsString::from("--quic"),
+            OsString::from("blocked"),
+        ];
+        ExistingService {
+            config: ServiceConfig {
+                service_type: ServiceType::OWN_PROCESS,
+                start_type: ServiceStartType::AutoStart,
+                error_control: ServiceErrorControl::Normal,
+                executable_path: PathBuf::from(
+                    r"C:\dist\bosphorus.exe service run --lang tr --quic blocked",
+                ),
+                load_order_group: None,
+                tag_id: 0,
+                dependencies: vec![],
+                account_name: Some(OsString::from("LocalSystem")),
+                display_name: OsString::from(crate::service::SERVICE_DISPLAY),
+            },
+            old_path: PathBuf::from(r"C:\dist\bosphorus.exe"),
+            old_args: args,
+            was_running: true,
+        }
+    }
+
+    #[test]
+    fn failed_start_after_config_change_restores_old_binary_config_and_service() {
+        let existing = existing_service_fixture();
+        let new_info = service_info_from_existing(
+            &existing.config,
+            PathBuf::from(r"C:\Program Files\Bosphorus\bosphorus.exe"),
+            existing.old_args.clone(),
+        );
+        let mut ops = FakeUpdateOps {
+            fail_start_call: Some(1),
+            ..Default::default()
+        };
+        let mut restore_calls = 0;
+        let mut restore = || {
+            restore_calls += 1;
+            true
+        };
+        let failure = apply_existing_update(&mut ops, &existing, &new_info, &mut restore)
+            .expect_err("forced start failure should abort the update");
+        assert_eq!(failure.stage, UpdateStage::Start);
+        assert_eq!(failure.summary, "start denied");
+        assert_eq!(restore_calls, 1);
+        assert!(failure.rollback.config_restored);
+        assert!(failure.rollback.files_restored);
+        assert_eq!(ops.configs.len(), 2);
+        assert_eq!(
+            ops.configs[0].executable_path,
+            PathBuf::from(r"C:\Program Files\Bosphorus\bosphorus.exe")
+        );
+        assert_eq!(ops.configs[1].executable_path, existing.old_path);
+        assert_eq!(ops.configs[1].launch_arguments, existing.old_args);
+        assert_eq!(ops.configs[1].start_type, existing.config.start_type);
+        assert_eq!(
+            ops.events,
+            vec![
+                r"change_config:C:\Program Files\Bosphorus\bosphorus.exe".to_string(),
+                "start:1".to_string(),
+                "stop".to_string(),
+                "poll_stopped".to_string(),
+                r"change_config:C:\dist\bosphorus.exe".to_string(),
+                "start:2".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_running_wait_after_config_change_restores_old_config_and_service() {
+        let existing = existing_service_fixture();
+        let new_info = service_info_from_existing(
+            &existing.config,
+            PathBuf::from(r"C:\Program Files\Bosphorus\bosphorus.exe"),
+            existing.old_args.clone(),
+        );
+        let mut ops = FakeUpdateOps {
+            fail_wait_running: true,
+            ..Default::default()
+        };
+        let mut restore_calls = 0;
+        let mut restore = || {
+            restore_calls += 1;
+            true
+        };
+        let failure = apply_existing_update(&mut ops, &existing, &new_info, &mut restore)
+            .expect_err("forced running wait failure should abort the update");
+        assert_eq!(failure.stage, UpdateStage::Wait);
+        assert_eq!(restore_calls, 1);
+        assert!(failure.rollback.config_restored);
+        assert!(failure.rollback.files_restored);
+        assert_eq!(ops.configs.len(), 2);
+        assert_eq!(ops.configs[1].executable_path, existing.old_path);
+        assert_eq!(ops.configs[1].launch_arguments, existing.old_args);
+        assert_eq!(
+            ops.events,
+            vec![
+                r"change_config:C:\Program Files\Bosphorus\bosphorus.exe".to_string(),
+                "start:1".to_string(),
+                "poll_running:false".to_string(),
+                "stop".to_string(),
+                "poll_stopped".to_string(),
+                r"change_config:C:\dist\bosphorus.exe".to_string(),
+                "start:2".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn file_backups_restore_replaced_and_remove_new_files() {
+        let dir = test_temp_dir("restore");
+        let replaced = dir.join("bosphorus.exe");
+        let backup = dir.join("bosphorus.exe.bak");
+        let added = dir.join("WinDivert.dll");
+        std::fs::write(&replaced, b"old-binary").unwrap();
+        std::fs::copy(&replaced, &backup).unwrap();
+        std::fs::write(&replaced, b"new-binary").unwrap();
+        std::fs::write(&added, b"new-dll").unwrap();
+        let mut backups = FileBackups {
+            changes: vec![
+                FileChange {
+                    dest: added.clone(),
+                    backup: None,
+                },
+                FileChange {
+                    dest: replaced.clone(),
+                    backup: Some(backup.clone()),
+                },
+            ],
+        };
+        assert!(backups.restore());
+        assert_eq!(std::fs::read(&replaced).unwrap(), b"old-binary");
+        assert!(!backup.exists());
+        assert!(!added.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
