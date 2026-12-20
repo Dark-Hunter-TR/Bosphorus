@@ -18,9 +18,9 @@ fn main() {
     };
     let src = PathBuf::from(src);
 
-    // OUT_DIR = <target>/<profile>/build/<pkg>-<hash>/out  ->  ancestors[3] = <target>/<profile>
+    // OUT_DIR = <target>/<profile>/build/<pkg>-<hash>/out -> ancestors[4] = <target>/<profile>
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR set by cargo"));
-    let Some(profile_dir) = out_dir.ancestors().nth(3) else {
+    let Some(profile_dir) = out_dir.ancestors().nth(4) else {
         println!(
             "cargo:warning=cannot derive target dir from OUT_DIR={}",
             out_dir.display()
