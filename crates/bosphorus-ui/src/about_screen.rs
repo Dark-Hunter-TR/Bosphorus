@@ -16,7 +16,6 @@ use crate::theme::DARK;
 
 const MIN_WIDTH: u16 = 64;
 const MIN_HEIGHT: u16 = 18;
-const CLOSE_KEYS: &str = "q / Esc";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AboutLogs {
@@ -115,7 +114,7 @@ impl AboutScreen {
     }
 
     fn footer(&self) -> Footer {
-        Footer::new([(CLOSE_KEYS, i18n::t(Msg::AboutFooterClose))])
+        Footer::new([(i18n::t(Msg::KeyQEsc), i18n::t(Msg::FooterClose))])
     }
 
     pub fn render(&self, frame: &mut Frame, area: Rect, ascii: bool) {

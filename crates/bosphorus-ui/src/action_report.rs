@@ -206,7 +206,8 @@ impl ActionReport {
         };
         report.render_modal(frame, chunks[1], &DARK, ascii);
 
-        Footer::new([("q / Esc", i18n::t(Msg::ServiceFooterQuit))]).render(frame, chunks[2], &DARK);
+        Footer::new([(i18n::t(Msg::KeyQEsc), i18n::t(Msg::ServiceFooterQuit))])
+            .render(frame, chunks[2], &DARK);
     }
 }
 

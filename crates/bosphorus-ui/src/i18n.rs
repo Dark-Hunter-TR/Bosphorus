@@ -351,7 +351,22 @@ define_catalog_msgs! {
     AboutRowDnsProtection,
     AboutDnsDefault,
     AboutLogsConsole,
-    AboutFooterClose,
+    FilterCheckTitle,
+    FilterCheckPanelTitle,
+    FilterCheckDefault,
+    FilterCheckDnsAuto,
+    FilterCheckQuicOff,
+    FilterCheckQuicAll,
+    FilterCheckQuicDrop,
+    FilterCheckInvalidConfig,
+    FilterCheckStepRejected,
+    FilterCheckUnexpectedlyAccepted,
+    FilterCheckAllAccepted,
+    FilterCheckSomeRejected,
+    FilterCheckFooterDetails,
+    FooterBack,
+    FooterClose,
+    KeyQEsc,
 }
 
 pub fn text(lang: Lang, msg: Msg) -> &'static str {
@@ -901,8 +916,38 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, AboutDnsDefault) => "DoH zehirlenme koruması",
         (En, AboutLogsConsole) => "Console (no log file)",
         (Tr, AboutLogsConsole) => "Konsol (dosya günlüğü yok)",
-        (En, AboutFooterClose) => "close",
-        (Tr, AboutFooterClose) => "kapat",
+        (En, FilterCheckTitle) => "Filter check",
+        (Tr, FilterCheckTitle) => "Filtre denetimi",
+        (En, FilterCheckPanelTitle) => "WinDivert filters",
+        (Tr, FilterCheckPanelTitle) => "WinDivert filtreleri",
+        (En, FilterCheckDefault) => "Default configuration",
+        (Tr, FilterCheckDefault) => "Varsayılan yapılandırma",
+        (En, FilterCheckDnsAuto) => "DNS auto",
+        (Tr, FilterCheckDnsAuto) => "DNS otomatik",
+        (En, FilterCheckQuicOff) => "QUIC off",
+        (Tr, FilterCheckQuicOff) => "QUIC kapalı",
+        (En, FilterCheckQuicAll) => "QUIC block all",
+        (Tr, FilterCheckQuicAll) => "QUIC tümü engelli",
+        (En, FilterCheckQuicDrop) => "QUIC block filter (all)",
+        (Tr, FilterCheckQuicDrop) => "QUIC engelleme filtresi (tümü)",
+        (En, FilterCheckInvalidConfig) => "Invalid configuration correctly rejected",
+        (Tr, FilterCheckInvalidConfig) => "Geçersiz yapılandırma doğru şekilde reddedildi",
+        (En, FilterCheckStepRejected) => "Rejected",
+        (Tr, FilterCheckStepRejected) => "Reddedildi",
+        (En, FilterCheckUnexpectedlyAccepted) => "Unexpectedly accepted",
+        (Tr, FilterCheckUnexpectedlyAccepted) => "Beklenmedik şekilde kabul edildi",
+        (En, FilterCheckAllAccepted) => "All filters accepted.",
+        (Tr, FilterCheckAllAccepted) => "Tüm filtreler kabul edildi.",
+        (En, FilterCheckSomeRejected) => "WinDivert rejected one or more filters.",
+        (Tr, FilterCheckSomeRejected) => "WinDivert bir veya daha fazla filtreyi reddetti.",
+        (En, FilterCheckFooterDetails) => "details",
+        (Tr, FilterCheckFooterDetails) => "ayrıntılar",
+        (En, FooterBack) => "back",
+        (Tr, FooterBack) => "geri",
+        (En, FooterClose) => "close",
+        (Tr, FooterClose) => "kapat",
+        (En, KeyQEsc) => "q / Esc",
+        (Tr, KeyQEsc) => "q / Esc",
     }
 }
 
@@ -1909,7 +1954,10 @@ mod tests {
     #[test]
     fn shared_catalog_has_both_languages_for_every_message() {
         fn language_independent(msg: Msg) -> bool {
-            matches!(msg, Msg::BrandName | Msg::OriginDisk | Msg::OriginNew)
+            matches!(
+                msg,
+                Msg::BrandName | Msg::OriginDisk | Msg::OriginNew | Msg::KeyQEsc
+            )
         }
         for &msg in ALL {
             let en = text(Lang::En, msg);

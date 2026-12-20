@@ -266,7 +266,7 @@ impl ServiceStatusScreen {
             rows,
         };
         let footer = Footer::new([
-            ("q / Esc", i18n::t(Msg::ServiceFooterQuit)),
+            (i18n::t(Msg::KeyQEsc), i18n::t(Msg::ServiceFooterQuit)),
             ("r", i18n::t(Msg::ServiceFooterRefresh)),
         ]);
 
