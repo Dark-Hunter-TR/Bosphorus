@@ -308,26 +308,47 @@ fn run_interactive(ascii: bool, mask_public_ip: bool) -> anyhow::Result<()> {
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
     let mut screen = collect_status(mask_public_ip)?;
+    let mut show_details = false;
     loop {
         terminal.draw(|frame| {
             let area = frame.area();
-            screen.render(frame, area, ascii, crate::VERSION);
+            screen.render_with_details(frame, area, ascii, crate::VERSION, show_details);
         })?;
         if event::poll(Duration::from_millis(250))? {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                    match key.code {
-                        KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc | KeyCode::Enter => {
-                            break
-                        }
-                        KeyCode::Char('c') if ctrl => break,
-                        KeyCode::Char('r') | KeyCode::Char('R') => {
-                            if let Ok(next) = collect_status(mask_public_ip) {
-                                screen = next;
+                    if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
+                        break;
+                    }
+                    if show_details {
+                        match key.code {
+                            KeyCode::Char('q')
+                            | KeyCode::Char('Q')
+                            | KeyCode::Esc
+                            | KeyCode::Enter => break,
+                            KeyCode::Char('d') | KeyCode::Char('D') => show_details = false,
+                            KeyCode::Char('r') | KeyCode::Char('R') => {
+                                if let Ok(next) = collect_status(mask_public_ip) {
+                                    screen = next;
+                                }
                             }
+                            _ => {}
                         }
-                        _ => {}
+                    } else {
+                        match key.code {
+                            KeyCode::Char('q')
+                            | KeyCode::Char('Q')
+                            | KeyCode::Esc
+                            | KeyCode::Enter => break,
+                            KeyCode::Char('d') | KeyCode::Char('D') => show_details = true,
+                            KeyCode::Char('r') | KeyCode::Char('R') => {
+                                if let Ok(next) = collect_status(mask_public_ip) {
+                                    screen = next;
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 Event::Resize(_, _) => {}

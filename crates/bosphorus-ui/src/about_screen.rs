@@ -10,12 +10,13 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::components::{Footer, Header, KeyValuePanel};
+use crate::components::{Footer, Header, KeyValuePanel, LogExcerpt};
 use crate::i18n::{self, Msg};
 use crate::theme::DARK;
 
 const MIN_WIDTH: u16 = 64;
 const MIN_HEIGHT: u16 = 18;
+const DETAILS_KEY: &str = "d";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AboutLogs {
@@ -113,11 +114,40 @@ impl AboutScreen {
         }
     }
 
-    fn footer(&self) -> Footer {
-        Footer::new([(i18n::t(Msg::KeyQEsc), i18n::t(Msg::FooterClose))])
+    fn footer(&self, show_details: bool) -> Footer {
+        let details_label = if show_details {
+            i18n::t(Msg::FooterBack)
+        } else {
+            i18n::t(Msg::FooterDetails)
+        };
+        Footer::new([
+            (DETAILS_KEY, details_label),
+            (i18n::t(Msg::KeyQEsc), i18n::t(Msg::FooterClose)),
+        ])
+    }
+
+    pub fn detail_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (label, value) in self.main_rows() {
+            lines.push(i18n::action_detail_line(&label, &value));
+        }
+        for (label, value) in self.default_behavior_rows() {
+            lines.push(i18n::action_detail_line(&label, &value));
+        }
+        lines
     }
 
     pub fn render(&self, frame: &mut Frame, area: Rect, ascii: bool) {
+        self.render_with_details(frame, area, ascii, false);
+    }
+
+    pub fn render_with_details(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        ascii: bool,
+        show_details: bool,
+    ) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -142,6 +172,25 @@ impl AboutScreen {
             return;
         }
 
+        if show_details {
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(2),
+                    Constraint::Min(0),
+                    Constraint::Length(1),
+                ])
+                .split(area);
+            self.header().render(frame, chunks[0], &DARK);
+            LogExcerpt {
+                title: i18n::t(Msg::ActionDetailsTitle).to_string(),
+                lines: self.detail_lines(),
+            }
+            .render(frame, chunks[1], &DARK, ascii);
+            self.footer(true).render(frame, chunks[2], &DARK);
+            return;
+        }
+
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -155,7 +204,7 @@ impl AboutScreen {
         self.header().render(frame, chunks[0], &DARK);
         self.main_panel().render(frame, chunks[1], &DARK, ascii);
         self.defaults_panel().render(frame, chunks[2], &DARK, ascii);
-        self.footer().render(frame, chunks[4], &DARK);
+        self.footer(false).render(frame, chunks[4], &DARK);
     }
 
     pub fn plain_lines(&self) -> Vec<String> {
@@ -165,7 +214,7 @@ impl AboutScreen {
         lines.extend(self.main_panel().plain_lines());
         lines.push(String::new());
         lines.extend(self.defaults_panel().plain_lines());
-        lines.extend(self.footer().plain_lines());
+        lines.extend(self.footer(false).plain_lines());
         lines
     }
 }

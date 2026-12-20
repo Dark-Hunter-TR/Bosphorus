@@ -27,6 +27,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 
+use crate::components::Footer;
 use crate::i18n::{self, Msg};
 use crate::ipc::{self, IpcError};
 use crate::paths::stores_with_override;
@@ -359,6 +360,7 @@ pub struct App {
     log_scroll: usize,
     logs_all: bool,
     help: bool,
+    details: bool,
     ascii: bool,
     exit: bool,
     flash: Option<String>,
@@ -385,6 +387,7 @@ impl App {
             log_scroll: 0,
             logs_all: false,
             help: false,
+            details: false,
             ascii,
             exit: false,
             flash: None,
@@ -502,8 +505,25 @@ impl App {
         }
         if self.help {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => self.help = false,
+                KeyCode::Esc | KeyCode::Char('?') => self.help = false,
+                KeyCode::Char('d') | KeyCode::Char('D') => {
+                    self.help = false;
+                    self.details = true;
+                }
+                KeyCode::Char('q') => self.help = false,
                 KeyCode::Char('Q') => self.exit = true,
+                _ => {}
+            }
+            return;
+        }
+        if self.details {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('d') | KeyCode::Char('D') => self.details = false,
+                KeyCode::Char('?') => {
+                    self.details = false;
+                    self.help = true;
+                }
+                KeyCode::Char('q') | KeyCode::Char('Q') => self.exit = true,
                 _ => {}
             }
             return;
@@ -512,6 +532,7 @@ impl App {
             KeyCode::Char('q') | KeyCode::Char('Q') => self.exit = true,
             KeyCode::Char('c') if ctrl => self.exit = true,
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('d') | KeyCode::Char('D') => self.details = true,
             KeyCode::Char('a') | KeyCode::Char('A') => {
                 self.logs_all = !self.logs_all;
                 self.log_scroll = 0;
@@ -735,7 +756,9 @@ impl App {
         self.draw_footer(frame, outer[2]);
 
         if self.help {
-            self.draw_help(frame, area, conn, view);
+            self.draw_help(frame, area);
+        } else if self.details {
+            self.draw_details(frame, area, conn, view);
         }
     }
 
@@ -1464,9 +1487,9 @@ impl App {
         );
     }
 
-    fn draw_help(&self, frame: &mut Frame, area: Rect, conn: &ConnectionView, view: &ViewData) {
+    fn draw_help(&self, frame: &mut Frame, area: Rect) {
         let w = area.width.min(76);
-        let h = area.height.min(30);
+        let h = area.height.min(26);
         let popup = Rect {
             x: area.x + (area.width.saturating_sub(w)) / 2,
             y: area.y + (area.height.saturating_sub(h)) / 2,
@@ -1495,7 +1518,7 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             ))
         };
-        let mut lines = vec![
+        let lines = vec![
             heading(Msg::HelpSectionNavigation),
             Line::from(i18n::t(Msg::HelpMove)),
             Line::from(i18n::t(Msg::HelpTab)),
@@ -1508,43 +1531,19 @@ impl App {
             Line::from(i18n::t(Msg::HelpLogs)),
             Line::from(i18n::t(Msg::HelpElevate)),
             Line::from(i18n::t(Msg::HelpRefresh)),
+            Line::from(i18n::t(Msg::HelpDetails)),
             Line::from(i18n::t(Msg::HelpQuit)),
             Line::from(""),
             heading(Msg::HelpSectionNotes),
             Line::from(i18n::t(Msg::HelpNoteLabels)),
             Line::from(i18n::t(Msg::HelpNoteFallback)),
             Line::from(i18n::t(Msg::HelpNoteOldProfiles)),
+            Line::from(""),
+            Line::from(Span::styled(
+                i18n::t(Msg::HelpClose),
+                Style::default().fg(DARK.muted),
+            )),
         ];
-        let mut details: Vec<String> = Vec::new();
-        if let Some(detail) = &conn.detail {
-            details.push(i18n::detail_line(detail));
-        }
-        for isp in &view.isps {
-            for net in &isp.networks {
-                if let Some(err) = net.meta.as_ref().and_then(|m| m.lookup_error.as_deref()) {
-                    if !err.trim().is_empty() {
-                        details.push(format!(
-                            "{}: {}",
-                            sanitize_line(&isp.name),
-                            i18n::detail_line(err)
-                        ));
-                    }
-                }
-            }
-        }
-        details.extend(store_error_details(&view.stores));
-        if !details.is_empty() {
-            lines.push(Line::from(""));
-            lines.push(heading(Msg::HelpSectionDetails));
-            for detail in details {
-                lines.push(Line::from(sanitize_line(&detail)));
-            }
-        }
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            i18n::t(Msg::HelpClose),
-            Style::default().fg(DARK.muted),
-        )));
         frame.render_widget(
             Paragraph::new(Text::from(lines))
                 .style(Style::default().bg(DARK.panel).fg(DARK.text))
@@ -1552,6 +1551,75 @@ impl App {
             inner,
         );
     }
+
+    fn draw_details(&self, frame: &mut Frame, area: Rect, conn: &ConnectionView, view: &ViewData) {
+        let w = area.width.min(76);
+        let h = area.height.min(24);
+        let popup = Rect {
+            x: area.x + (area.width.saturating_sub(w)) / 2,
+            y: area.y + (area.height.saturating_sub(h)) / 2,
+            width: w,
+            height: h,
+        };
+        frame.render_widget(Clear, popup);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_set(self.border_set())
+            .border_style(Style::default().fg(DARK.accent))
+            .style(Style::default().bg(DARK.panel).fg(DARK.text))
+            .title(Span::styled(
+                format!(" {} ", i18n::t(Msg::ActionDetailsTitle)),
+                Style::default()
+                    .fg(DARK.accent)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(0), Constraint::Length(1)])
+            .split(inner);
+        let mut lines: Vec<Line> = details_overlay_lines(conn, view)
+            .into_iter()
+            .map(|line| Line::from(sanitize_line(&line)))
+            .collect();
+        if lines.is_empty() {
+            lines.push(Line::from(i18n::t(Msg::DetailsNone)));
+        }
+        frame.render_widget(
+            Paragraph::new(Text::from(lines))
+                .style(Style::default().bg(DARK.panel).fg(DARK.text))
+                .wrap(Wrap { trim: true }),
+            chunks[0],
+        );
+        Footer::new([
+            ("d", i18n::t(Msg::FooterBack)),
+            (i18n::t(Msg::KeyQEsc), i18n::t(Msg::FooterClose)),
+        ])
+        .render(frame, chunks[1], &DARK);
+    }
+}
+
+fn details_overlay_lines(conn: &ConnectionView, view: &ViewData) -> Vec<String> {
+    let mut details: Vec<String> = Vec::new();
+    if let Some(detail) = &conn.detail {
+        details.push(i18n::detail_line(detail));
+    }
+    for isp in &view.isps {
+        for net in &isp.networks {
+            if let Some(err) = net.meta.as_ref().and_then(|m| m.lookup_error.as_deref()) {
+                if !err.trim().is_empty() {
+                    details.push(format!(
+                        "{}: {}",
+                        sanitize_line(&isp.name),
+                        i18n::detail_line(err)
+                    ));
+                }
+            }
+        }
+    }
+    details.extend(store_error_details(&view.stores));
+    details
 }
 
 fn flatten_sites(isp: &IspView) -> Vec<(usize, &SiteView)> {
@@ -2386,6 +2454,7 @@ mod tests {
         ascii: bool,
         mask_public_ip: bool,
         help: bool,
+        details: bool,
     ) -> String {
         let shared = Arc::new(Shared::new(false, true));
         {
@@ -2407,6 +2476,7 @@ mod tests {
             },
         );
         app.help = help;
+        app.details = details;
         app.validate_selection(view);
         let backend = ratatui::backend::TestBackend::new(140, 40);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -2437,18 +2507,27 @@ mod tests {
             detail: Some(raw.to_string()),
         };
         let rich = with_test_lang(Lang::En, || {
-            render_to_text_help(&view, &conn, &[], true, false, false)
+            render_to_text_help(&view, &conn, &[], true, false, false, false)
         });
         assert!(
             !rich.contains(raw),
             "raw error leaked into main view: {rich}"
         );
         assert!(rich.contains("administrator permission"), "{rich}");
+        assert!(rich.contains("d details"), "{rich}");
+        assert!(rich.contains("? help"), "{rich}");
         let help = with_test_lang(Lang::En, || {
-            render_to_text_help(&view, &conn, &[], true, false, true)
+            render_to_text_help(&view, &conn, &[], true, false, true, false)
         });
-        assert!(help.contains("Details"), "{help}");
-        assert!(help.contains("Detail: Access is denied."), "{help}");
+        assert!(help.contains("Keyboard & mouse"), "{help}");
+        assert!(!help.contains("Detail: Access is denied."), "{help}");
+        assert!(!help.contains(raw), "{help}");
+        let details = with_test_lang(Lang::En, || {
+            render_to_text_help(&view, &conn, &[], true, false, false, true)
+        });
+        assert!(details.contains("Details"), "{details}");
+        assert!(details.contains("Detail: Access is denied."), "{details}");
+        assert!(details.contains("d back"), "{details}");
         let plain = with_test_lang(Lang::En, || plain_text(&view, &conn, &[], None, false));
         assert!(!plain.contains(raw), "raw error leaked into plain: {plain}");
         assert!(
@@ -2484,18 +2563,18 @@ mod tests {
         meta.lookup_error = Some(raw.into());
         let conn = ConnectionView::default();
         let rich = with_test_lang(Lang::En, || {
-            render_to_text_help(&view, &conn, &[], true, false, false)
+            render_to_text_help(&view, &conn, &[], true, false, false, false)
         });
         assert!(!rich.contains(raw), "raw lookup error leaked: {rich}");
         assert!(
             rich.contains("ISP label lookup failed; showing network fallback"),
             "{rich}"
         );
-        let help = with_test_lang(Lang::En, || {
-            render_to_text_help(&view, &conn, &[], true, false, true)
+        let details = with_test_lang(Lang::En, || {
+            render_to_text_help(&view, &conn, &[], true, false, false, true)
         });
-        assert!(help.contains("Details"), "{help}");
-        assert!(help.contains("upstream DNS timeout"), "{help}");
+        assert!(details.contains("Details"), "{details}");
+        assert!(details.contains("upstream DNS timeout"), "{details}");
         let plain = with_test_lang(Lang::En, || plain_text(&view, &conn, &[], Some(0), false));
         assert!(!plain.contains(raw), "{plain}");
     }

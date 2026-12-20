@@ -163,6 +163,7 @@ define_catalog_msgs! {
     HelpLogs,
     HelpElevate,
     HelpRefresh,
+    HelpDetails,
     HelpQuit,
     HelpSectionNotes,
     HelpNoteLabels,
@@ -502,10 +503,10 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
             "Canlı motor günlüğü yok. Günlük akışı için motoru veya hizmeti başlatın."
         }
         (En, FooterKeys) => {
-            " Up/Down move  Tab pane  Enter open  Esc back  a logs  E elevate  r refresh  ? help  q quit "
+            " Up/Down move  Tab pane  Enter open  Esc back  a logs  E elevate  r refresh  d details  ? help  q quit "
         }
         (Tr, FooterKeys) => {
-            " Yukarı/Aşağı gez  Tab bölme  Enter aç  Esc geri  a günlük  E yönetici izni  r yenile  ? yardım  q çık "
+            " Yukarı/Aşağı gez  Tab bölme  Enter aç  Esc geri  a günlük  E yönetici izni  r yenile  d ayrıntılar  ? yardım  q çık "
         }
         (En, HelpTitle) => "Keyboard & mouse",
         (Tr, HelpTitle) => "Klavye ve fare",
@@ -531,6 +532,8 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, HelpElevate) => "  E                  hizmetle iletişim için yönetici izni iste",
         (En, HelpRefresh) => "  r                  rescan profile stores now",
         (Tr, HelpRefresh) => "  r                  profil depolarını şimdi yeniden tara",
+        (En, HelpDetails) => "  d                  show technical details",
+        (Tr, HelpDetails) => "  d                  teknik ayrıntıları göster",
         (En, HelpQuit) => "  q or Ctrl-C        quit",
         (Tr, HelpQuit) => "  q veya Ctrl-C      çık",
         (En, HelpSectionNotes) => "Viewer notes",
@@ -594,7 +597,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, StatusActive) => "active",
         (Tr, StatusActive) => "etkin",
         (En, StatusProbation) => "probation",
-        (Tr, StatusProbation) => "deneme sürecinde",
+        (Tr, StatusProbation) => "deneme aşamasında",
         (En, SourceEncryptedDns) => "encrypted DNS lookup",
         (Tr, SourceEncryptedDns) => "şifreli DNS araması",
         (En, ServiceStateRunning) => "Running",
@@ -988,8 +991,8 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, MenuHintRunOnce) => "Keşif motorunu bu pencerede çalıştırın; Ctrl+C ile durdurun.",
         (En, MenuHintSelfTest) => "Safely test the WinDivert driver and packet path.",
         (Tr, MenuHintSelfTest) => "WinDivert sürücüsünü ve paket yolunu güvenli şekilde test edin.",
-        (En, MenuHintInstallService) => "Install as a background LocalSystem service that starts with Windows.",
-        (Tr, MenuHintInstallService) => "Arka planda LocalSystem hizmeti olarak kurun; Windows ile başlar.",
+        (En, MenuHintInstallService) => "Install as a background service that starts with Windows.",
+        (Tr, MenuHintInstallService) => "Arka planda, Windows ile birlikte başlayan bir hizmet olarak kurun.",
         (En, MenuHintUninstallService) => "Stop and remove the Bosphorus service.",
         (Tr, MenuHintUninstallService) => "Bosphorus hizmetini durdurun ve kaldırın.",
         (En, MenuHintShowStatus) => "Show service state and the newest learned profile.",

@@ -67,6 +67,20 @@ fn tui_rows_and_roles_are_localized() {
         tr_rows[0].hint,
         "Keşif motorunu bu pencerede çalıştırın; Ctrl+C ile durdurun."
     );
+    let not_installed_rows = MenuModel::new(false);
+    let install_row = with_test_lang(Lang::Tr, || menu_rows(&not_installed_rows))
+        .into_iter()
+        .find(|row| row.label == "Hizmet olarak kur (Windows ile başlar)")
+        .expect("install row");
+    assert_eq!(
+        install_row.hint,
+        "Arka planda, Windows ile birlikte başlayan bir hizmet olarak kurun."
+    );
+    let en_install = with_test_lang(Lang::En, || item_hint(MenuItem::InstallService).to_string());
+    assert_eq!(
+        en_install,
+        "Install as a background service that starts with Windows."
+    );
     let tr_subtitle = with_test_lang(Lang::Tr, || subtitle(true, true));
     assert_eq!(tr_subtitle, "Hizmet: kurulu  |  Yönetici");
 

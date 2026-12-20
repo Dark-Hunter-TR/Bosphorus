@@ -16,11 +16,21 @@ fn sample_info() -> AboutInfo {
 }
 
 fn render_text(screen: &AboutScreen, ascii: bool, width: u16, height: u16) -> String {
+    render_text_with_details(screen, ascii, width, height, false)
+}
+
+fn render_text_with_details(
+    screen: &AboutScreen,
+    ascii: bool,
+    width: u16,
+    height: u16,
+    show_details: bool,
+) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| {
             let area = frame.area();
-            screen.render(frame, area, ascii);
+            screen.render_with_details(frame, area, ascii, show_details);
         })
         .unwrap();
     let buf = terminal.backend().buffer();
@@ -51,6 +61,7 @@ fn about_screen_renders_localized_header_panels_paths_and_footer() {
     assert!(en.contains("All TCP ports"), "{en}");
     assert!(en.contains("Selective blocking"), "{en}");
     assert!(en.contains("DoH poison guard"), "{en}");
+    assert!(en.contains("d details"), "{en}");
     assert!(en.contains("q / Esc close"), "{en}");
     assert!(en.contains('+'), "ASCII border expected: {en}");
 
@@ -71,8 +82,28 @@ fn about_screen_renders_localized_header_panels_paths_and_footer() {
     assert!(tr.contains("Seçici engelleme"), "{tr}");
     assert!(tr.contains("DNS koruması"), "{tr}");
     assert!(tr.contains("DoH zehirlenme koruması"), "{tr}");
+    assert!(tr.contains("d ayrıntılar"), "{tr}");
     assert!(tr.contains("q / Esc kapat"), "{tr}");
     assert!(!tr.contains("Self-learning"), "{tr}");
+}
+
+#[test]
+fn details_view_is_localized_and_uses_back_hint() {
+    let screen = AboutScreen::new(sample_info());
+    let en = with_test_lang(Lang::En, || {
+        render_text_with_details(&screen, true, 100, 24, true)
+    });
+    assert!(en.contains("Details"), "{en}");
+    assert!(en.contains(r"C:\ProgramData\Bosphorus\logs"), "{en}");
+    assert!(en.contains("All TCP ports"), "{en}");
+    assert!(en.contains("d back"), "{en}");
+    assert!(en.contains("q / Esc close"), "{en}");
+    let tr = with_test_lang(Lang::Tr, || {
+        render_text_with_details(&screen, false, 100, 24, true)
+    });
+    assert!(tr.contains("Ayrıntılar"), "{tr}");
+    assert!(tr.contains("d geri"), "{tr}");
+    assert!(tr.contains("q / Esc kapat"), "{tr}");
 }
 
 #[test]

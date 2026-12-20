@@ -24,6 +24,7 @@ const LOGS_MIN_WIDTH: u16 = 76;
 const LOGS_MIN_HEIGHT: u16 = 20;
 const FULL_ROWS_MIN_WIDTH: u16 = 72;
 const FULL_ROWS_MIN_HEIGHT: u16 = 14;
+const DETAILS_KEY: &str = "d";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServiceState {
@@ -214,7 +215,77 @@ impl ServiceStatusScreen {
         ]
     }
 
+    pub fn detail_lines(&self) -> Vec<String> {
+        let mut lines = vec![i18n::action_detail_line(
+            i18n::t(Msg::ServiceRowState),
+            self.service.scm_label(),
+        )];
+        if let UptimeState::Unavailable { detail } = &self.uptime {
+            if !detail.trim().is_empty() {
+                lines.push(i18n::action_detail_line(
+                    i18n::t(Msg::ServiceRowUptime),
+                    detail,
+                ));
+            }
+        }
+        if let IspLabelState::Unavailable { detail } = &self.isp_label {
+            if !detail.trim().is_empty() {
+                lines.push(i18n::action_detail_line(
+                    i18n::t(Msg::ServiceRowIsp),
+                    detail,
+                ));
+            }
+        }
+        if let LastWriteState::Unavailable { detail } = &self.last_write {
+            if !detail.trim().is_empty() {
+                lines.push(i18n::action_detail_line(
+                    i18n::t(Msg::ServiceRowLastWrite),
+                    detail,
+                ));
+            }
+        }
+        match &self.logs {
+            ServiceLogPanel::ElevationRequired { detail }
+            | ServiceLogPanel::Unavailable { detail }
+                if !detail.trim().is_empty() =>
+            {
+                lines.push(i18n::action_detail_line(
+                    i18n::t(Msg::ServiceRowLog),
+                    detail,
+                ));
+            }
+            _ => {}
+        }
+        lines
+    }
+
+    fn footer(&self, show_details: bool) -> Footer {
+        if show_details {
+            Footer::new([
+                (DETAILS_KEY, i18n::t(Msg::FooterBack)),
+                (i18n::t(Msg::KeyQEsc), i18n::t(Msg::FooterClose)),
+            ])
+        } else {
+            Footer::new([
+                (DETAILS_KEY, i18n::t(Msg::FooterDetails)),
+                (i18n::t(Msg::KeyQEsc), i18n::t(Msg::ServiceFooterQuit)),
+                ("r", i18n::t(Msg::ServiceFooterRefresh)),
+            ])
+        }
+    }
+
     pub fn render(&self, frame: &mut Frame, area: Rect, ascii: bool, version: &str) {
+        self.render_with_details(frame, area, ascii, version, false);
+    }
+
+    pub fn render_with_details(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        ascii: bool,
+        version: &str,
+        show_details: bool,
+    ) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -242,6 +313,33 @@ impl ServiceStatusScreen {
             return;
         }
 
+        let state_label = self.service.label();
+        let badge = Badge::new(i18n::uppercase(&state_label), self.service.tone());
+        let header = Header {
+            title: i18n::t(Msg::BrandName).to_string(),
+            subtitle: i18n::service_status_subtitle(version),
+            badge: Some(badge),
+        };
+
+        if show_details {
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(2),
+                    Constraint::Min(0),
+                    Constraint::Length(1),
+                ])
+                .split(area);
+            header.render(frame, chunks[0], &DARK);
+            LogExcerpt {
+                title: i18n::t(Msg::ActionDetailsTitle).to_string(),
+                lines: self.detail_lines(),
+            }
+            .render(frame, chunks[1], &DARK, ascii);
+            self.footer(true).render(frame, chunks[2], &DARK);
+            return;
+        }
+
         let show_logs = area.width >= LOGS_MIN_WIDTH && area.height >= LOGS_MIN_HEIGHT;
         let compact = area.width < FULL_ROWS_MIN_WIDTH || area.height < FULL_ROWS_MIN_HEIGHT;
         let mut rows = self.rows_with(compact);
@@ -254,21 +352,11 @@ impl ServiceStatusScreen {
         rows.truncate(panel_h.saturating_sub(2) as usize);
         let rows = fit_rows_to_width(rows, area.width);
 
-        let state_label = self.service.label();
-        let badge = Badge::new(i18n::uppercase(&state_label), self.service.tone());
-        let header = Header {
-            title: i18n::t(Msg::BrandName).to_string(),
-            subtitle: i18n::service_status_subtitle(version),
-            badge: Some(badge),
-        };
         let panel = KeyValuePanel {
             title: i18n::t(Msg::ServicePanelTitle).to_string(),
             rows,
         };
-        let footer = Footer::new([
-            (i18n::t(Msg::KeyQEsc), i18n::t(Msg::ServiceFooterQuit)),
-            ("r", i18n::t(Msg::ServiceFooterRefresh)),
-        ]);
+        let footer = self.footer(false);
 
         if show_logs {
             let chunks = Layout::default()
@@ -325,13 +413,7 @@ impl ServiceStatusScreen {
             UptimeState::NotInstalled => i18n::t(Msg::ServiceNotInstalledReason).to_string(),
             UptimeState::NotRunning => i18n::t(Msg::ServiceNotRunningReason).to_string(),
             UptimeState::ElevationRequired => i18n::t(Msg::ServiceNeedsAdmin).to_string(),
-            UptimeState::Unavailable { detail } => {
-                if detail.trim().is_empty() {
-                    i18n::t(Msg::ServiceLogUnavailable).to_string()
-                } else {
-                    i18n::service_unavailable_detail(detail)
-                }
-            }
+            UptimeState::Unavailable { .. } => i18n::t(Msg::ServiceLogUnavailable).to_string(),
         }
     }
 
@@ -372,13 +454,7 @@ impl ServiceStatusScreen {
             IspLabelState::Label(label) => sanitize_line(label),
             IspLabelState::PermissionRequired => i18n::t(Msg::ServiceNeedsAdmin).to_string(),
             IspLabelState::NoneYet => i18n::t(Msg::ServiceIspNone).to_string(),
-            IspLabelState::Unavailable { detail } => {
-                if detail.trim().is_empty() {
-                    i18n::t(Msg::ServiceLogUnavailable).to_string()
-                } else {
-                    i18n::service_unavailable_detail(detail)
-                }
-            }
+            IspLabelState::Unavailable { .. } => i18n::t(Msg::ServiceLogUnavailable).to_string(),
         }
     }
 
@@ -387,13 +463,7 @@ impl ServiceStatusScreen {
             LastWriteState::Recorded { name, secs } => i18n::service_last_write_value(name, *secs),
             LastWriteState::NoneYet => i18n::t(Msg::ServiceLastWriteNone).to_string(),
             LastWriteState::ElevationRequired => i18n::t(Msg::ServiceNeedsAdmin).to_string(),
-            LastWriteState::Unavailable { detail } => {
-                if detail.trim().is_empty() {
-                    i18n::t(Msg::ServiceLogUnavailable).to_string()
-                } else {
-                    i18n::service_unavailable_detail(detail)
-                }
-            }
+            LastWriteState::Unavailable { .. } => i18n::t(Msg::ServiceLogUnavailable).to_string(),
         }
     }
 
@@ -433,16 +503,12 @@ impl ServiceStatusScreen {
                 }
                 .render(frame, area, &DARK, ascii);
             }
-            ServiceLogPanel::ElevationRequired { detail } => {
-                let mut body = format!(
+            ServiceLogPanel::ElevationRequired { .. } => {
+                let body = format!(
                     "{}\n{}",
                     i18n::t(Msg::ServiceLogElevationBody1),
                     i18n::t(Msg::ServiceLogElevationBody2),
                 );
-                if !detail.trim().is_empty() {
-                    body.push('\n');
-                    body.push_str(&i18n::service_log_detail(detail));
-                }
                 MessageBox {
                     kind: MessageKind::Warning,
                     title: i18n::t(Msg::ServiceLogElevationTitle).to_string(),
@@ -450,12 +516,8 @@ impl ServiceStatusScreen {
                 }
                 .render_modal(frame, area, &DARK, ascii);
             }
-            ServiceLogPanel::Unavailable { detail } => {
-                let mut body = i18n::t(Msg::ServiceLogUnavailableBody).to_string();
-                if !detail.trim().is_empty() {
-                    body.push('\n');
-                    body.push_str(&i18n::service_log_detail(detail));
-                }
+            ServiceLogPanel::Unavailable { .. } => {
+                let body = i18n::t(Msg::ServiceLogUnavailableBody).to_string();
                 MessageBox {
                     kind: MessageKind::Error,
                     title: i18n::t(Msg::ServiceLogUnavailableTitle).to_string(),
@@ -516,11 +578,21 @@ mod tests {
         width: u16,
         height: u16,
     ) -> String {
+        render_to_text_with_details_at(screen, ascii, width, height, false)
+    }
+
+    fn render_to_text_with_details_at(
+        screen: &ServiceStatusScreen,
+        ascii: bool,
+        width: u16,
+        height: u16,
+        show_details: bool,
+    ) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|f| {
                 let area = f.area();
-                screen.render(f, area, ascii, "1.2.3");
+                screen.render_with_details(f, area, ascii, "1.2.3", show_details);
             })
             .unwrap();
         let buf = terminal.backend().buffer();
@@ -538,6 +610,10 @@ mod tests {
 
     fn render_to_text(screen: &ServiceStatusScreen, ascii: bool) -> String {
         render_to_text_at(screen, ascii, 110, 30)
+    }
+
+    fn render_to_text_with_details(screen: &ServiceStatusScreen, ascii: bool) -> String {
+        render_to_text_with_details_at(screen, ascii, 110, 30, true)
     }
 
     fn row_map(rows: &[(String, String)]) -> HashMap<String, String> {
@@ -626,6 +702,7 @@ mod tests {
         assert!(en_text.contains("RUNNING"), "{en_text}");
         assert!(en_text.contains("v1.2.3 / core 1.2.1"), "{en_text}");
         assert!(en_text.contains("connected to service"), "{en_text}");
+        assert!(en_text.contains("d details"), "{en_text}");
         assert!(en_text.contains("q / Esc quit"), "{en_text}");
         assert!(
             en_text.contains('+'),
@@ -687,7 +764,14 @@ mod tests {
             en_text.contains("readable only with Administrator permission"),
             "{en_text}"
         );
-        assert!(en_text.contains("Detail: Access is denied."), "{en_text}");
+        assert!(!en_text.contains("Access is denied."), "{en_text}");
+        let en_details = with_test_lang(Lang::En, || render_to_text_with_details(&screen, true));
+        assert!(en_details.contains("Details"), "{en_details}");
+        assert!(
+            en_details.contains("Service log: Access is denied."),
+            "{en_details}"
+        );
+        assert!(en_details.contains("d back"), "{en_details}");
         assert!(!en_text.contains("Get-WinEvent"), "{en_text}");
 
         let tr = with_test_lang(Lang::Tr, || screen.rows());
@@ -712,7 +796,14 @@ mod tests {
             tr_text.contains("Hizmet günlük dosyaları yalnızca yönetici izniyle okunabilir."),
             "{tr_text}"
         );
-        assert!(tr_text.contains("Ayrıntı: Access is denied."), "{tr_text}");
+        assert!(!tr_text.contains("Access is denied."), "{tr_text}");
+        let tr_details = with_test_lang(Lang::Tr, || render_to_text_with_details(&screen, false));
+        assert!(tr_details.contains("Ayrıntılar"), "{tr_details}");
+        assert!(
+            tr_details.contains("Hizmet günlüğü: Access is denied."),
+            "{tr_details}"
+        );
+        assert!(tr_details.contains("d geri"), "{tr_details}");
         assert!(!tr_text.contains("Get-WinEvent"), "{tr_text}");
         assert!(!tr_text.contains("Servis"), "{tr_text}");
         assert!(!tr_text.contains("yükselt"), "{tr_text}");
@@ -799,16 +890,25 @@ mod tests {
             },
         };
         let rows = row_map(&with_test_lang(Lang::En, || screen.rows()));
-        assert_eq!(rows["Uptime"], "unavailable: process open failed");
-        assert_eq!(rows["Detected ISP label"], "unavailable: scan failed");
-        assert_eq!(
-            rows["Last learning write"],
-            "unavailable: profile read failed"
-        );
+        assert_eq!(rows["Uptime"], "unavailable");
+        assert_eq!(rows["Detected ISP label"], "unavailable");
+        assert_eq!(rows["Last learning write"], "unavailable");
         let en = with_test_lang(Lang::En, || render_to_text(&screen, true));
         assert!(en.contains("[ERROR] Service log unavailable"), "{en}");
         assert!(en.contains("could not be read"), "{en}");
-        assert!(en.contains("Detail: disk error"), "{en}");
+        assert!(!en.contains("disk error"), "{en}");
+        let details = with_test_lang(Lang::En, || render_to_text_with_details(&screen, true));
+        assert!(details.contains("Service log: disk error"), "{details}");
+        assert!(details.contains("Uptime: process open failed"), "{details}");
+        assert!(
+            details.contains("Detected ISP label: scan failed"),
+            "{details}"
+        );
+        assert!(
+            details.contains("Last learning write: profile read failed"),
+            "{details}"
+        );
+        assert!(details.contains("State: UnknownState"), "{details}");
         assert!(!en.contains("Get-WinEvent"), "{en}");
     }
 
@@ -827,13 +927,18 @@ mod tests {
             secs: 1,
         };
         screen.logs = ServiceLogPanel::ElevationRequired {
-            detail: hostile.into(),
+            detail: format!("DETAIL-{hostile}"),
         };
         let rich = with_test_lang(Lang::En, || render_to_text(&screen, false));
-        assert!(rich.contains("EVIL"), "{rich}");
+        assert!(!rich.contains("DETAIL-EVIL"), "{rich}");
         assert!(!rich.contains('\x1b'));
         assert!(!rich.contains('\x07'));
         assert!(!rich.contains('\u{202e}'));
+        let details = with_test_lang(Lang::En, || render_to_text_with_details(&screen, false));
+        assert!(details.contains("DETAIL-EVIL"), "{details}");
+        assert!(!details.contains('\x1b'));
+        assert!(!details.contains('\x07'));
+        assert!(!details.contains('\u{202e}'));
 
         let small = with_test_lang(Lang::Tr, || {
             let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();

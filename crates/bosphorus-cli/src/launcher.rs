@@ -617,23 +617,38 @@ fn render_about_interactive(screen: &AboutScreen, ascii: bool) -> anyhow::Result
     let guard = AboutTermGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
+    let mut show_details = false;
     let result = (|| -> anyhow::Result<()> {
         loop {
             terminal.draw(|frame| {
                 let area = frame.area();
-                screen.render(frame, area, ascii);
+                screen.render_with_details(frame, area, ascii, show_details);
             })?;
             if event::poll(Duration::from_millis(100))? {
                 match event::read()? {
                     Event::Key(key) if key.kind != KeyEventKind::Release => {
                         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                        match key.code {
-                            KeyCode::Char('q')
-                            | KeyCode::Char('Q')
-                            | KeyCode::Esc
-                            | KeyCode::Enter => break,
-                            KeyCode::Char('c') if ctrl => break,
-                            _ => {}
+                        if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
+                            break;
+                        }
+                        if show_details {
+                            match key.code {
+                                KeyCode::Char('q')
+                                | KeyCode::Char('Q')
+                                | KeyCode::Esc
+                                | KeyCode::Enter => break,
+                                KeyCode::Char('d') | KeyCode::Char('D') => show_details = false,
+                                _ => {}
+                            }
+                        } else {
+                            match key.code {
+                                KeyCode::Char('q')
+                                | KeyCode::Char('Q')
+                                | KeyCode::Esc
+                                | KeyCode::Enter => break,
+                                KeyCode::Char('d') | KeyCode::Char('D') => show_details = true,
+                                _ => {}
+                            }
                         }
                     }
                     Event::Resize(_, _) => {}
