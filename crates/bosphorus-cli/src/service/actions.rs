@@ -1038,7 +1038,10 @@ pub fn run_command(args: &[String]) -> anyhow::Result<()> {
         ),
     };
     display_report(&report, args)?;
-    report_result(&report)
+    if report_result(&report).is_err() {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

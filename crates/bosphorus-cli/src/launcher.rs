@@ -246,16 +246,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 crate::service::actions::ServiceAction::Install,
                 &action_args("install", i18n::get()),
             );
-            show_action_report(&report, plain);
-            crate::service::actions::report_result(&report)
+            finish_action_report(&report, plain)
         }
         ResolvedAction::ElevateAndInstall => {
             let report = crate::service::actions::run_elevated_action(
                 crate::service::actions::ServiceAction::Install,
                 &action_args("install", i18n::get()),
             );
-            show_action_report(&report, plain);
-            crate::service::actions::report_result(&report)
+            finish_action_report(&report, plain)
         }
 
         ResolvedAction::UninstallHere => {
@@ -263,16 +261,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 crate::service::actions::ServiceAction::Uninstall,
                 &action_args("uninstall", i18n::get()),
             );
-            show_action_report(&report, plain);
-            crate::service::actions::report_result(&report)
+            finish_action_report(&report, plain)
         }
         ResolvedAction::ElevateAndUninstall => {
             let report = crate::service::actions::run_elevated_action(
                 crate::service::actions::ServiceAction::Uninstall,
                 &action_args("uninstall", i18n::get()),
             );
-            show_action_report(&report, plain);
-            crate::service::actions::report_result(&report)
+            finish_action_report(&report, plain)
         }
     }
 }
@@ -284,6 +280,17 @@ fn show_action_report(report: &bosphorus_ui::action_report::ActionReport, plain:
         Vec::new()
     };
     let _ = crate::service::actions::display_report(report, &args);
+}
+
+fn finish_action_report(
+    report: &bosphorus_ui::action_report::ActionReport,
+    plain: bool,
+) -> anyhow::Result<()> {
+    show_action_report(report, plain);
+    if crate::service::actions::report_result(report).is_err() {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 /// `ShellExecuteW "runas"` self re-spawn. `hidden` = the re-spawn shows its own
