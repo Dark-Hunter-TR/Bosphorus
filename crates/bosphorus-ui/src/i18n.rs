@@ -384,6 +384,7 @@ define_catalog_msgs! {
     LauncherExplorerFailed,
     LauncherProfileViewerFailed,
     LauncherServiceStatusFailed,
+    SvcLogHint,
     HelpSectionDetails,
     DetailPrefix,
     DetailsNone,
@@ -1002,6 +1003,8 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, LauncherProfileViewerFailed) => "Profil görüntüleyicisi açılamadı.",
         (En, LauncherServiceStatusFailed) => "Could not load service status.",
         (Tr, LauncherServiceStatusFailed) => "Hizmet durumu yüklenemedi.",
+        (En, SvcLogHint) => "Get-WinEvent -ProviderName Bosphorus   # full service log",
+        (Tr, SvcLogHint) => "Get-WinEvent -ProviderName Bosphorus   # tam hizmet günlüğü",
         (En, HelpSectionDetails) => "Details",
         (Tr, HelpSectionDetails) => "Ayrıntılar",
         (En, DetailPrefix) => "Detail",
@@ -2029,9 +2032,10 @@ pub fn svc_state_line(state: &str) -> String {
 }
 
 pub fn svc_last_write(name: &str, secs: u64) -> String {
+    let name = sanitize_line(name);
     match get() {
-        Lang::En => format!("last learning write: {name} ({secs}s ago)"),
-        Lang::Tr => format!("son öğrenme yazımı: {name} ({secs}s önce)"),
+        Lang::En => format!("Last learning write: {name} ({secs}s ago)"),
+        Lang::Tr => format!("Son öğrenme kaydı: {name} ({secs} sn önce)"),
     }
 }
 

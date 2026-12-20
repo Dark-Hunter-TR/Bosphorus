@@ -1,9 +1,9 @@
 //! `bosphorus service status` — no elevation required for the service query.
 //!
 //! Interactive terminals get a full status screen with service, IPC, ISP and
-//! log panels. Non-TTY, `--plain`, `TERM=dumb` and script invocations keep the
-//! legacy plain output line-for-line so scripts never see terminal escapes or
-//! waits.
+//! log panels. Non-TTY, `--plain`, `TERM=dumb` and script invocations use the
+//! localized plain lines without terminal escapes or waits. Only the raw SCM
+//! state token (for example `Running`) on the first line stays script-facing.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -279,7 +279,7 @@ fn plain_lines(service: &ServiceState, last_write: &LastWriteState) -> Vec<Strin
     if let LastWriteState::Recorded { name, secs } = last_write {
         lines.push(crate::i18n::svc_last_write(name, *secs));
     }
-    lines.push("Get-WinEvent -ProviderName Bosphorus   # full service log".to_string());
+    lines.push(crate::i18n::t(crate::i18n::Msg::SvcLogHint).to_string());
     lines
 }
 
@@ -573,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_output_keeps_the_legacy_status_lines() {
+    fn plain_output_snapshot_both_languages_preserves_raw_state_token() {
         let _guard = lock_lang();
         crate::i18n::set(Lang::En);
         let last_write = LastWriteState::Recorded {
@@ -585,16 +585,7 @@ mod tests {
             plain_lines(&running, &last_write),
             vec![
                 "Bosphorus service: Running".to_string(),
-                "last learning write: abc.json (12s ago)".to_string(),
-                "Get-WinEvent -ProviderName Bosphorus   # full service log".to_string(),
-            ]
-        );
-        crate::i18n::set(Lang::Tr);
-        assert_eq!(
-            plain_lines(&running, &last_write),
-            vec![
-                "Bosphorus hizmeti: Running".to_string(),
-                "son öğrenme yazımı: abc.json (12s önce)".to_string(),
+                "Last learning write: abc.json (12s ago)".to_string(),
                 "Get-WinEvent -ProviderName Bosphorus   # full service log".to_string(),
             ]
         );
@@ -602,18 +593,28 @@ mod tests {
         assert_eq!(
             plain_lines(&missing, &LastWriteState::NoneYet),
             vec![
-                "Bosphorus hizmeti: kurulu değil.".to_string(),
-                "Get-WinEvent -ProviderName Bosphorus   # full service log".to_string(),
-            ]
-        );
-        crate::i18n::set(Lang::En);
-        assert_eq!(
-            plain_lines(&missing, &LastWriteState::NoneYet),
-            vec![
                 "Bosphorus service: not installed.".to_string(),
                 "Get-WinEvent -ProviderName Bosphorus   # full service log".to_string(),
             ]
         );
+
+        crate::i18n::set(Lang::Tr);
+        assert_eq!(
+            plain_lines(&running, &last_write),
+            vec![
+                "Bosphorus hizmeti: Running".to_string(),
+                "Son öğrenme kaydı: abc.json (12 sn önce)".to_string(),
+                "Get-WinEvent -ProviderName Bosphorus   # tam hizmet günlüğü".to_string(),
+            ]
+        );
+        assert_eq!(
+            plain_lines(&missing, &LastWriteState::NoneYet),
+            vec![
+                "Bosphorus hizmeti: kurulu değil.".to_string(),
+                "Get-WinEvent -ProviderName Bosphorus   # tam hizmet günlüğü".to_string(),
+            ]
+        );
+        crate::i18n::set(Lang::En);
     }
 
     #[test]
