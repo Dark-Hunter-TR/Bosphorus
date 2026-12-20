@@ -2104,7 +2104,7 @@ mod tests {
         assert_eq!(
             tr.lines().collect::<Vec<_>>(),
             vec![
-                "BOSPHORUS çekirdek 1.2.1  [canlı servis]",
+                "BOSPHORUS çekirdek 1.2.1  [canlı hizmet]",
                 sep,
                 "",
                 "İSS'ler / ağlar:",

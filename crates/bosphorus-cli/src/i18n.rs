@@ -140,7 +140,7 @@ pub fn t(m: Msg) -> &'static str {
         (Tr, SvcUsage) => "kullanım: bosphorus service <install|uninstall|run|status>",
 
         (En, PreflightHvci) => "The WinDivert driver would not load. Likely HVCI / Memory Integrity, Smart App Control, or a WDAC policy is blocking it — the service would not start either.",
-        (Tr, PreflightHvci) => "WinDivert sürücüsü yüklenemedi. Muhtemelen HVCI / Bellek Bütünlüğü, Smart App Control veya bir WDAC politikası engelliyor — servis de başlamaz.",
+        (Tr, PreflightHvci) => "WinDivert sürücüsü yüklenemedi. Muhtemelen HVCI / Bellek Bütünlüğü, Smart App Control veya bir WDAC politikası engelliyor — hizmet de başlamaz.",
 
         (En, MenuRunOnce) => "Run once (this session only)",
         (Tr, MenuRunOnce) => "Bir kez çalıştır (yalnızca bu oturum)",

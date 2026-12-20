@@ -70,7 +70,7 @@ fn open(filter: &str, flags: OpenFlags) -> anyhow::Result<WinDivertHandle> {
                 87 => "ERROR_INVALID_PARAMETER — filtre string'i reddedildi",
                 577 => "ERROR_INVALID_IMAGE_HASH — surucu imzasi reddedildi (Secure Boot / imza)",
                 1275 => "ERROR_DRIVER_BLOCKED — surucu politika ile engellendi",
-                1058 => "ERROR_SERVICE_DISABLED — WinDivert servisi devre disi",
+                1058 => "ERROR_SERVICE_DISABLED — WinDivert hizmeti devre disi",
                 _ => "bilinmeyen — WinDivert dokumanindaki hata koduna bakin",
             };
             Err(anyhow::anyhow!("WinDivertOpen basarisiz: {e} — {hint}"))

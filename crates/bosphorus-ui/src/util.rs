@@ -136,6 +136,39 @@ pub fn mask_public_ips_in_text(text: &str, ips: &[String]) -> String {
     out
 }
 
+/// Mask any IPv4/IPv6 address found in free-form text (labels, fallback
+/// names, gateways). Non-IP tokens are left unchanged.
+pub fn mask_ips_in_text(text: &str) -> String {
+    fn is_token_char(c: char) -> bool {
+        c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '%')
+    }
+    fn mask_token(token: &str) -> String {
+        let candidate = token.split('%').next().unwrap_or(token);
+        if candidate.parse::<std::net::IpAddr>().is_ok() {
+            mask_ip_str(candidate)
+        } else {
+            token.to_string()
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut token = String::new();
+    for c in text.chars() {
+        if is_token_char(c) {
+            token.push(c);
+        } else {
+            if !token.is_empty() {
+                out.push_str(&mask_token(&token));
+                token.clear();
+            }
+            out.push(c);
+        }
+    }
+    if !token.is_empty() {
+        out.push_str(&mask_token(&token));
+    }
+    out
+}
+
 /// FNV-1a host redaction matching `bosphorus-core`'s tracing field.
 pub fn redacted_host(target: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -180,5 +213,23 @@ mod tests {
             &["203.0.113.7".to_string()],
         );
         assert_eq!(masked, "lookup ip=203.0.x.x from 203.0.x.x");
+    }
+
+    #[test]
+    fn masks_ips_in_free_form_labels() {
+        assert_eq!(
+            mask_ips_in_text("Network at 192.168.1.5"),
+            "Network at 192.168.x.x"
+        );
+        assert_eq!(
+            mask_ips_in_text("Wi-Fi (192.168.1.1)"),
+            "Wi-Fi (192.168.x.x)"
+        );
+        assert_eq!(mask_ips_in_text("Example Telecom"), "Example Telecom");
+        assert_eq!(
+            mask_ips_in_text("v6 [2001:db8:1234::1]"),
+            "v6 [2001:db8::x]"
+        );
+        assert_eq!(mask_ips_in_text("Network 181b0cb3"), "Network 181b0cb3");
     }
 }

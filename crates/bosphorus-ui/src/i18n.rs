@@ -194,18 +194,32 @@ pub enum Msg {
     ServiceStateNotInstalled,
     ServicePanelTitle,
     ServiceRowState,
+    ServiceRowVersion,
+    ServiceRowUptime,
+    ServiceRowCapture,
+    ServiceRowIpc,
+    ServiceRowIsp,
     ServiceRowLastWrite,
+    ServiceRowUpdate,
     ServiceRowLog,
     ServiceLastWriteNone,
+    ServiceNeedsAdmin,
+    ServiceNotInstalledReason,
+    ServiceNotRunningReason,
+    ServiceNotReachableReason,
+    ServiceIpcConnected,
+    ServiceIpcNotReachable,
+    ServiceReady,
+    ServiceNotReady,
+    ServiceIspNone,
+    ServiceUpdateNotChecked,
     ServiceLogMissing,
-    ServiceLogNeedsAdmin,
     ServiceLogUnavailable,
     ServiceLogTitle,
     ServiceLogEmptyLine,
     ServiceLogElevationTitle,
     ServiceLogElevationBody1,
     ServiceLogElevationBody2,
-    ServiceLogEventLogHint,
     ServiceLogUnavailableTitle,
     ServiceLogUnavailableBody,
     ServiceFooterQuit,
@@ -219,7 +233,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, HeaderConnecting) => "CONNECTING",
         (Tr, HeaderConnecting) => "BAĞLANIYOR",
         (En, HeaderLiveService) => "LIVE SERVICE",
-        (Tr, HeaderLiveService) => "CANLI SERVİS",
+        (Tr, HeaderLiveService) => "CANLI HİZMET",
         (En, HeaderLiveEngine) => "LIVE ENGINE",
         (Tr, HeaderLiveEngine) => "CANLI MOTOR",
         (En, HeaderElevationNeeded) => "ELEVATION NEEDED",
@@ -246,7 +260,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
             "Run the engine or service and browse a blocked site; learned networks appear here."
         }
         (Tr, NoIspHelp) => {
-            "Motoru veya servisi çalıştırıp engelli bir siteye gidin; öğrenilen ağlar burada görünür."
+            "Motoru veya hizmeti çalıştırıp engelli bir siteye gidin; öğrenilen ağlar burada görünür."
         }
         (En, BadgeDetected) => "detected",
         (Tr, BadgeDetected) => "tespit edildi",
@@ -314,13 +328,13 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
             "Live logs require a service IPC connection (press E to request elevation)."
         }
         (Tr, LogsNeedElevation) => {
-            "Canlı günlükler için servis IPC bağlantısı gerekir (yönetici izni için E'ye basın)."
+            "Canlı günlükler için hizmet IPC bağlantısı gerekir (yönetici izni için E'ye basın)."
         }
         (En, NoLiveLogs) => {
             "No live engine logs available. Start the engine or service to stream logs."
         }
         (Tr, NoLiveLogs) => {
-            "Canlı motor günlüğü yok. Günlük akışı için motoru veya servisi başlatın."
+            "Canlı motor günlüğü yok. Günlük akışı için motoru veya hizmeti başlatın."
         }
         (En, FooterKeys) => {
             " Up/Down move  Tab pane  Enter open  Esc back  a logs  E elevate  r refresh  ? help  q quit "
@@ -349,7 +363,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, HelpLogs) => "  a                  logs: selected site / all logs",
         (Tr, HelpLogs) => "  a                  günlükler: seçili site / tüm günlükler",
         (En, HelpElevate) => "  E                  request elevation for service IPC",
-        (Tr, HelpElevate) => "  E                  servis IPC için yönetici izni iste",
+        (Tr, HelpElevate) => "  E                  hizmet IPC için yönetici izni iste",
         (En, HelpRefresh) => "  r                  rescan profile stores now",
         (Tr, HelpRefresh) => "  r                  profil depolarını şimdi yeniden tara",
         (En, HelpQuit) => "  q or Ctrl-C        quit",
@@ -383,7 +397,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, MenuFooter) => "Up/Down move  Enter select  Q quit",
         (Tr, MenuFooter) => "Yukarı/Aşağı gez  Enter seç  Q çık",
         (En, PlainLiveService) => "live service",
-        (Tr, PlainLiveService) => "canlı servis",
+        (Tr, PlainLiveService) => "canlı hizmet",
         (En, PlainLiveEngine) => "live engine",
         (Tr, PlainLiveEngine) => "canlı motor",
         (En, PlainConnecting) => "connecting",
@@ -395,7 +409,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, StoreUser) => "user store",
         (Tr, StoreUser) => "kullanıcı deposu",
         (En, StoreService) => "service store",
-        (Tr, StoreService) => "servis deposu",
+        (Tr, StoreService) => "hizmet deposu",
         (En, StoreCustom) => "custom store",
         (Tr, StoreCustom) => "özel depo",
         (En, StrategyPassthrough) => "passthrough (no strategy)",
@@ -427,7 +441,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, ServiceStateStopPending) => "Stop pending",
         (Tr, ServiceStateStopPending) => "Durduruluyor",
         (En, ServiceStateContinuePending) => "Continue pending",
-        (Tr, ServiceStateContinuePending) => "Devam ediyor",
+        (Tr, ServiceStateContinuePending) => "Devam ettiriliyor",
         (En, ServiceStatePausePending) => "Pause pending",
         (Tr, ServiceStatePausePending) => "Duraklatılıyor",
         (En, ServiceStatePaused) => "Paused",
@@ -438,29 +452,59 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, ServicePanelTitle) => "Hizmet",
         (En, ServiceRowState) => "State",
         (Tr, ServiceRowState) => "Durum",
+        (En, ServiceRowVersion) => "Version",
+        (Tr, ServiceRowVersion) => "Sürüm",
+        (En, ServiceRowUptime) => "Uptime",
+        (Tr, ServiceRowUptime) => "Çalışma süresi",
+        (En, ServiceRowCapture) => "Capture backend",
+        (Tr, ServiceRowCapture) => "Yakalama arka ucu",
+        (En, ServiceRowIpc) => "IPC status",
+        (Tr, ServiceRowIpc) => "IPC durumu",
+        (En, ServiceRowIsp) => "Detected ISP label",
+        (Tr, ServiceRowIsp) => "Algılanan İSS etiketi",
         (En, ServiceRowLastWrite) => "Last learning write",
-        (Tr, ServiceRowLastWrite) => "Son öğrenme yazımı",
+        (Tr, ServiceRowLastWrite) => "Son profil kaydı",
+        (En, ServiceRowUpdate) => "Update",
+        (Tr, ServiceRowUpdate) => "Güncelleme",
         (En, ServiceRowLog) => "Service log",
-        (Tr, ServiceRowLog) => "Servis günlüğü",
+        (Tr, ServiceRowLog) => "Hizmet günlüğü",
         (En, ServiceLastWriteNone) => "none yet",
         (Tr, ServiceLastWriteNone) => "henüz yok",
+        (En, ServiceNeedsAdmin) => "administrator permission required",
+        (Tr, ServiceNeedsAdmin) => "yönetici izni gerekli",
+        (En, ServiceNotInstalledReason) => "service not installed",
+        (Tr, ServiceNotInstalledReason) => "hizmet kurulu değil",
+        (En, ServiceNotRunningReason) => "service not running",
+        (Tr, ServiceNotRunningReason) => "hizmet çalışmıyor",
+        (En, ServiceNotReachableReason) => "service not reachable",
+        (Tr, ServiceNotReachableReason) => "hizmete ulaşılamıyor",
+        (En, ServiceIpcConnected) => "connected to service",
+        (Tr, ServiceIpcConnected) => "hizmete bağlı",
+        (En, ServiceIpcNotReachable) => "not reachable",
+        (Tr, ServiceIpcNotReachable) => "ulaşılamıyor",
+        (En, ServiceReady) => "ready",
+        (Tr, ServiceReady) => "hazır",
+        (En, ServiceNotReady) => "not ready",
+        (Tr, ServiceNotReady) => "hazır değil",
+        (En, ServiceIspNone) => "no profile metadata yet",
+        (Tr, ServiceIspNone) => "henüz profil meta verisi yok",
+        (En, ServiceUpdateNotChecked) => "not checked",
+        (Tr, ServiceUpdateNotChecked) => "denetlenmedi",
         (En, ServiceLogMissing) => "no log files yet",
         (Tr, ServiceLogMissing) => "henüz günlük dosyası yok",
-        (En, ServiceLogNeedsAdmin) => "administrator permission required",
-        (Tr, ServiceLogNeedsAdmin) => "yönetici izni gerekli",
         (En, ServiceLogUnavailable) => "unavailable",
         (Tr, ServiceLogUnavailable) => "kullanılamıyor",
         (En, ServiceLogTitle) => "Service logs",
-        (Tr, ServiceLogTitle) => "Servis günlüğü",
+        (Tr, ServiceLogTitle) => "Hizmet günlüğü",
         (En, ServiceLogEmptyLine) => "No service log files yet.",
-        (Tr, ServiceLogEmptyLine) => "Henüz servis günlük dosyası yok.",
+        (Tr, ServiceLogEmptyLine) => "Henüz hizmet günlük dosyası yok.",
         (En, ServiceLogElevationTitle) => "Service logs: administrator permission required",
-        (Tr, ServiceLogElevationTitle) => "Servis günlüğü: yönetici izni gerekli",
+        (Tr, ServiceLogElevationTitle) => "Hizmet günlüğü: yönetici izni gerekli",
         (En, ServiceLogElevationBody1) => {
             "Service log files are readable only with Administrator permission."
         }
         (Tr, ServiceLogElevationBody1) => {
-            "Servis günlük dosyaları yalnızca yönetici izniyle okunabilir."
+            "Hizmet günlük dosyaları yalnızca yönetici izniyle okunabilir."
         }
         (En, ServiceLogElevationBody2) => {
             "Restart this command with administrator permission to view recent logs."
@@ -468,12 +512,10 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, ServiceLogElevationBody2) => {
             "Son günlükleri görmek için bu komutu yönetici izniyle yeniden başlatın."
         }
-        (En, ServiceLogEventLogHint) => "Event Log: Get-WinEvent -ProviderName Bosphorus",
-        (Tr, ServiceLogEventLogHint) => "Olay Günlüğü: Get-WinEvent -ProviderName Bosphorus",
         (En, ServiceLogUnavailableTitle) => "Service log unavailable",
-        (Tr, ServiceLogUnavailableTitle) => "Servis günlüğü kullanılamıyor",
+        (Tr, ServiceLogUnavailableTitle) => "Hizmet günlüğü kullanılamıyor",
         (En, ServiceLogUnavailableBody) => "Service log files could not be read.",
-        (Tr, ServiceLogUnavailableBody) => "Servis günlük dosyaları okunamadı.",
+        (Tr, ServiceLogUnavailableBody) => "Hizmet günlük dosyaları okunamadı.",
         (En, ServiceFooterQuit) => "quit",
         (Tr, ServiceFooterQuit) => "çık",
         (En, ServiceFooterRefresh) => "refresh",
@@ -682,7 +724,7 @@ pub fn connection_service_elevation(msg: &str) -> String {
     let msg = sanitize_line(msg);
     match get() {
         Lang::En => format!("Service IPC requires elevation ({msg}). Showing accessible profile stores; press E to request elevation."),
-        Lang::Tr => format!("Servis IPC yönetici izni gerektiriyor ({msg}). Erişilebilir profil depoları gösteriliyor; yönetici izni için E'ye basın."),
+        Lang::Tr => format!("Hizmet IPC yönetici izni gerektiriyor ({msg}). Erişilebilir profil depoları gösteriliyor; yönetici izni için E'ye basın."),
     }
 }
 
@@ -693,7 +735,7 @@ pub fn connection_service_notice() -> String {
                 .to_string()
         }
         Lang::Tr => {
-            "Yönetici/root haklarıyla bağlanana kadar canlı servis verisi kullanılamaz.".to_string()
+            "Yönetici/root haklarıyla bağlanana kadar canlı hizmet verisi kullanılamaz.".to_string()
         }
     }
 }
@@ -714,7 +756,7 @@ pub fn connection_service_unreachable(other: &str) -> String {
     let other = sanitize_line(other);
     match get() {
         Lang::En => format!("Service IPC is not reachable and no interactive engine is running ({other}). Showing saved profiles from accessible stores."),
-        Lang::Tr => format!("Servis IPC'ye ulaşılamıyor ve etkileşimli motor çalışmıyor ({other}). Erişilebilir depolardaki kayıtlı profiller gösteriliyor."),
+        Lang::Tr => format!("Hizmet IPC'ye ulaşılamıyor ve etkileşimli motor çalışmıyor ({other}). Erişilebilir depolardaki kayıtlı profiller gösteriliyor."),
     }
 }
 
@@ -757,7 +799,7 @@ pub fn flash_need_admin() -> String {
                 .to_string()
         }
         Lang::Tr => {
-            "Servis IPC'ye bağlanmak için bu komutu Yönetici/root haklarıyla yeniden başlatın."
+            "Hizmet IPC'ye bağlanmak için bu komutu Yönetici/root haklarıyla yeniden başlatın."
                 .to_string()
         }
     }
@@ -783,7 +825,7 @@ pub fn flash_refreshing() -> String {
 pub fn service_store_live() -> String {
     match get() {
         Lang::En => "service store (live IPC)".to_string(),
-        Lang::Tr => "servis deposu (canlı IPC)".to_string(),
+        Lang::Tr => "hizmet deposu (canlı IPC)".to_string(),
     }
 }
 
@@ -993,7 +1035,7 @@ pub fn service_log_title(file: &str) -> String {
     let file = sanitize_line(file);
     match get() {
         Lang::En => format!("Service logs - {file}"),
-        Lang::Tr => format!("Servis günlüğü - {file}"),
+        Lang::Tr => format!("Hizmet günlüğü - {file}"),
     }
 }
 
@@ -1010,6 +1052,65 @@ pub fn service_log_detail(detail: &str) -> String {
     match get() {
         Lang::En => format!("Detail: {detail}"),
         Lang::Tr => format!("Ayrıntı: {detail}"),
+    }
+}
+
+pub fn service_unavailable_detail(detail: &str) -> String {
+    let detail = sanitize_line(detail);
+    match get() {
+        Lang::En => format!("unavailable: {detail}"),
+        Lang::Tr => format!("kullanılamıyor: {detail}"),
+    }
+}
+
+pub fn service_version_value(app_version: &str, core_version: &str) -> String {
+    let app = sanitize_line(app_version);
+    let core = sanitize_line(core_version);
+    match get() {
+        Lang::En => format!("v{app} / core {core}"),
+        Lang::Tr => format!("v{app} / çekirdek {core}"),
+    }
+}
+
+pub fn service_uptime(secs: u64) -> String {
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3_600;
+    let minutes = (secs % 3_600) / 60;
+    let seconds = secs % 60;
+    match get() {
+        Lang::En => {
+            if days > 0 {
+                format!("{days}d {hours}h {minutes}m")
+            } else if hours > 0 {
+                format!("{hours}h {minutes}m")
+            } else if minutes > 0 {
+                format!("{minutes}m {seconds}s")
+            } else {
+                format!("{seconds}s")
+            }
+        }
+        Lang::Tr => {
+            if days > 0 {
+                format!("{days} gün {hours} sa {minutes} dk")
+            } else if hours > 0 {
+                format!("{hours} sa {minutes} dk")
+            } else if minutes > 0 {
+                format!("{minutes} dk {seconds} sn")
+            } else {
+                format!("{seconds} sn")
+            }
+        }
+    }
+}
+
+pub fn service_status_terminal_too_small_detail(width: u16, height: u16) -> String {
+    match get() {
+        Lang::En => {
+            format!("Current {width}x{height}; minimum 80x26. Resize or press q to quit.")
+        }
+        Lang::Tr => {
+            format!("Geçerli {width}x{height}; en az 80x26 gerekir. Yeniden boyutlandırın veya q ile çıkın.")
+        }
     }
 }
 
@@ -1173,18 +1274,32 @@ mod tests {
             Msg::ServiceStateNotInstalled,
             Msg::ServicePanelTitle,
             Msg::ServiceRowState,
+            Msg::ServiceRowVersion,
+            Msg::ServiceRowUptime,
+            Msg::ServiceRowCapture,
+            Msg::ServiceRowIpc,
+            Msg::ServiceRowIsp,
             Msg::ServiceRowLastWrite,
+            Msg::ServiceRowUpdate,
             Msg::ServiceRowLog,
             Msg::ServiceLastWriteNone,
+            Msg::ServiceNeedsAdmin,
+            Msg::ServiceNotInstalledReason,
+            Msg::ServiceNotRunningReason,
+            Msg::ServiceNotReachableReason,
+            Msg::ServiceIpcConnected,
+            Msg::ServiceIpcNotReachable,
+            Msg::ServiceReady,
+            Msg::ServiceNotReady,
+            Msg::ServiceIspNone,
+            Msg::ServiceUpdateNotChecked,
             Msg::ServiceLogMissing,
-            Msg::ServiceLogNeedsAdmin,
             Msg::ServiceLogUnavailable,
             Msg::ServiceLogTitle,
             Msg::ServiceLogEmptyLine,
             Msg::ServiceLogElevationTitle,
             Msg::ServiceLogElevationBody1,
             Msg::ServiceLogElevationBody2,
-            Msg::ServiceLogEventLogHint,
             Msg::ServiceLogUnavailableTitle,
             Msg::ServiceLogUnavailableBody,
             Msg::ServiceFooterQuit,
@@ -1220,6 +1335,31 @@ mod tests {
         assert_eq!(
             with_test_lang(Lang::Tr, || uppercase("yönetici izni gerekli")),
             "YÖNETİCİ İZNİ GEREKLİ"
+        );
+    }
+
+    #[test]
+    fn service_wording_and_helpers_follow_the_corrections() {
+        assert_eq!(
+            text(Lang::Tr, Msg::ServiceStateContinuePending),
+            "Devam ettiriliyor"
+        );
+        assert_eq!(text(Lang::Tr, Msg::ServiceRowLastWrite), "Son profil kaydı");
+        assert!(text(Lang::Tr, Msg::ServiceRowLog).contains("Hizmet"));
+        assert!(!text(Lang::Tr, Msg::ServiceLogElevationTitle).contains("Servis"));
+        assert!(!text(Lang::Tr, Msg::HeaderLiveService).contains("SERVİS"));
+        assert_eq!(
+            with_test_lang(Lang::En, || service_version_value("1.2.3", "1.2.1")),
+            "v1.2.3 / core 1.2.1"
+        );
+        assert_eq!(
+            with_test_lang(Lang::Tr, || service_version_value("1.2.3", "1.2.1")),
+            "v1.2.3 / çekirdek 1.2.1"
+        );
+        assert_eq!(with_test_lang(Lang::En, || service_uptime(3_661)), "1h 1m");
+        assert_eq!(
+            with_test_lang(Lang::Tr, || service_uptime(3_661)),
+            "1 sa 1 dk"
         );
     }
 

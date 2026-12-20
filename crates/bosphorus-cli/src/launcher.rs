@@ -605,10 +605,10 @@ fn item_hint(item: MenuItem, lang: i18n::Lang) -> &'static str {
             MenuItem::RunOnce => "Keşif motorunu bu pencerede çalıştırır; Ctrl+C ile durur.",
             MenuItem::SelfTest => "WinDivert sürücüsünü ve paket yolunu güvenli test eder.",
             MenuItem::InstallService => {
-                "Arka planda LocalSystem servisi olarak kurar; Windows ile başlar."
+                "Arka planda LocalSystem hizmeti olarak kurar; Windows ile başlar."
             }
-            MenuItem::UninstallService => "Bosphorus servisini durdurur ve sistemden kaldırır.",
-            MenuItem::ShowStatus => "Servis durumunu ve son öğrenilen profili gösterir.",
+            MenuItem::UninstallService => "Bosphorus hizmetini durdurur ve sistemden kaldırır.",
+            MenuItem::ShowStatus => "Hizmet durumunu ve son öğrenilen profili gösterir.",
             MenuItem::CheckFilters => "Filtre dizgelerini WinDivert derleyicisiyle doğrular.",
             MenuItem::ProfileInfo => "Bu ağda öğrenilmiş profili görüntüler veya sıfırlar.",
             MenuItem::OpenDataFolder => "Profil ve günlük klasörünü Explorer'da açar.",

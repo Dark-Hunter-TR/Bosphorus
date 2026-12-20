@@ -1,8 +1,9 @@
 //! `bosphorus service status` — no elevation required for the service query.
 //!
-//! Interactive terminals get a full status screen with a service/log panel.
-//! Non-TTY, `--plain`, `TERM=dumb` and script invocations keep the legacy
-//! plain output line-for-line so scripts never see terminal escapes or waits.
+//! Interactive terminals get a full status screen with service, IPC, ISP and
+//! log panels. Non-TTY, `--plain`, `TERM=dumb` and script invocations keep the
+//! legacy plain output line-for-line so scripts never see terminal escapes or
+//! waits.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -10,7 +11,16 @@ use std::io::{self, IsTerminal, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use bosphorus_ui::status_screen::{ServiceLogPanel, ServiceState, ServiceStatusScreen};
+use bosphorus_ui::ipc::{self, IpcError};
+use bosphorus_ui::paths::{resolve_mask_public_ip, stores_with_override, user_data_dir};
+use bosphorus_ui::profiles::scan_stores;
+use bosphorus_ui::snapshot::RuntimeSnapshot;
+use bosphorus_ui::status_screen::{
+    IpcState, IspLabelState, LastWriteState, ServiceLogPanel, ServiceState, ServiceStatusScreen,
+    UpdateStatus, UptimeState,
+};
+use bosphorus_ui::util::{mask_ips_in_text, now_unix};
+use bosphorus_ui::view::{build_view, IspView, ViewData};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -18,16 +28,32 @@ use crossterm::terminal::{
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, FILETIME, WIN32_ERROR,
+};
+use windows::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows_service::service::ServiceAccess;
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 const LOG_TAIL_BYTES: u64 = 64 * 1024;
 const MAX_LOG_LINES: usize = 64;
 const LOG_PREFIX: &str = "bosphorus.log";
+const IPC_HELLO_TIMEOUT: Duration = Duration::from_millis(400);
+const IPC_SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(900);
+
+struct ServiceBasics {
+    service: ServiceState,
+    process_id: Option<u32>,
+    last_write: LastWriteState,
+}
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let ascii =
         args.iter().any(|a| a == "--ascii") || std::env::var_os("BOSPHORUS_ASCII").is_some();
+    let mask_cli = args.iter().any(|a| a == "--mask-public-ip").then_some(true);
+    let mask_public_ip = resolve_mask_public_ip(mask_cli, &user_data_dir());
     let plain = args.iter().any(|a| a == "--plain")
         || std::env::var_os("BOSPHORUS_PLAIN").is_some()
         || std::env::var("TERM")
@@ -42,13 +68,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         Ok(g) => g,
         Err(_) => return run_plain(),
     };
-    let result = run_interactive(ascii);
+    let result = run_interactive(ascii, mask_public_ip);
     drop(guard);
     result
 }
 
-fn collect_status(include_logs: bool) -> anyhow::Result<ServiceStatusScreen> {
-    let service =
+fn collect_basics() -> anyhow::Result<ServiceBasics> {
+    let (service, process_id) =
         match ServiceManager::local_computer(None::<&OsStr>, ServiceManagerAccess::CONNECT) {
             Ok(mgr) => match mgr.open_service(
                 super::SERVICE_NAME,
@@ -56,42 +82,202 @@ fn collect_status(include_logs: bool) -> anyhow::Result<ServiceStatusScreen> {
             ) {
                 Ok(svc) => {
                     let st = svc.query_status().map_err(super::map_scm_err)?;
-                    ServiceState::from_scm_debug(&format!("{:?}", st.current_state))
+                    (
+                        ServiceState::from_scm_debug(&format!("{:?}", st.current_state)),
+                        st.process_id,
+                    )
                 }
-                Err(_) => ServiceState::NotInstalled,
+                Err(_) => (ServiceState::NotInstalled, None),
             },
             Err(e) => return Err(super::map_scm_err(e)),
         };
-    let logs = if include_logs {
-        log_panel_from_dir(&super::logs_dir())
-    } else {
-        ServiceLogPanel::Missing
-    };
-    Ok(ServiceStatusScreen {
+    Ok(ServiceBasics {
         service,
-        last_write: newest_profile(),
+        process_id,
+        last_write: newest_profile_state(),
+    })
+}
+
+fn collect_status(mask_public_ip: bool) -> anyhow::Result<ServiceStatusScreen> {
+    let basics = collect_basics()?;
+    let (ipc, snapshot) = probe_ipc(&basics.service);
+    let uptime = service_uptime(&basics.service, basics.process_id);
+    let ipc_permission_required = matches!(ipc, IpcState::PermissionRequired);
+    let isp_label = detect_isp_label(snapshot.as_ref(), mask_public_ip, ipc_permission_required);
+    let logs = log_panel_from_dir(&super::logs_dir());
+    Ok(ServiceStatusScreen {
+        service: basics.service,
+        ipc,
+        uptime,
+        isp_label,
+        update: UpdateStatus::NotChecked,
+        last_write: basics.last_write,
         logs,
     })
 }
 
+fn probe_ipc(service: &ServiceState) -> (IpcState, Option<RuntimeSnapshot>) {
+    match service {
+        ServiceState::NotInstalled => return (IpcState::NotInstalled, None),
+        ServiceState::Running => {}
+        _ => return (IpcState::NotRunning, None),
+    }
+    let endpoint = ipc::service_endpoint();
+    match ipc::call_hello(&endpoint, IPC_HELLO_TIMEOUT) {
+        Ok(hello) => {
+            let snapshot = ipc::call_snapshot(&endpoint, IPC_SNAPSHOT_TIMEOUT).ok();
+            (
+                IpcState::Connected {
+                    app_version: hello.app_version,
+                    core_version: hello.core_version,
+                    ready: hello.ready,
+                },
+                snapshot,
+            )
+        }
+        Err(IpcError::AccessDenied(_)) => (IpcState::PermissionRequired, None),
+        Err(_) => (IpcState::NotReachable, None),
+    }
+}
+
+fn service_uptime(service: &ServiceState, pid: Option<u32>) -> UptimeState {
+    match service {
+        ServiceState::NotInstalled => UptimeState::NotInstalled,
+        ServiceState::Running => match pid {
+            Some(pid) => process_uptime(pid),
+            None => UptimeState::Unavailable {
+                detail: String::new(),
+            },
+        },
+        _ => UptimeState::NotRunning,
+    }
+}
+
+/// Read the service process creation time from the OS.
+///
+/// Verified on Windows: from a non-elevated process, `OpenProcess` with
+/// `PROCESS_QUERY_LIMITED_INFORMATION` on the LocalSystem service process fails
+/// with `ERROR_ACCESS_DENIED` (5), so that outcome maps to the explicit
+/// administrator-permission-required row instead of an error or blank.
+fn process_uptime(pid: u32) -> UptimeState {
+    let handle = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(handle) => handle,
+        Err(e) => {
+            if WIN32_ERROR::from_error(&e) == Some(ERROR_ACCESS_DENIED) {
+                return UptimeState::ElevationRequired;
+            }
+            return UptimeState::Unavailable {
+                detail: format!("OpenProcess: {e}"),
+            };
+        }
+    };
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    let ok = unsafe {
+        GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user).as_bool()
+    };
+    let last_error = if ok {
+        None
+    } else {
+        Some(unsafe { GetLastError() })
+    };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    if !ok {
+        if last_error == Some(ERROR_ACCESS_DENIED) {
+            return UptimeState::ElevationRequired;
+        }
+        return UptimeState::Unavailable {
+            detail: format!("GetProcessTimes: {last_error:?}"),
+        };
+    }
+    let created_unix = filetime_to_unix(creation);
+    UptimeState::Running {
+        secs: now_unix().saturating_sub(created_unix),
+    }
+}
+
+fn filetime_to_unix(ft: FILETIME) -> u64 {
+    let ticks = ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
+    const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+    ticks.saturating_sub(EPOCH_DIFF_100NS) / 10_000_000
+}
+
+fn detect_isp_label(
+    snapshot: Option<&RuntimeSnapshot>,
+    mask_public_ip: bool,
+    ipc_permission_required: bool,
+) -> IspLabelState {
+    let stores = stores_with_override(None);
+    let scans = scan_stores(&stores);
+    isp_label_from_scans(&scans, snapshot, mask_public_ip, ipc_permission_required)
+}
+
+fn isp_label_from_scans(
+    scans: &[bosphorus_ui::profiles::StoreScan],
+    snapshot: Option<&RuntimeSnapshot>,
+    mask_public_ip: bool,
+    ipc_permission_required: bool,
+) -> IspLabelState {
+    let view = build_view(scans, snapshot);
+    if let Some(isp) = pick_isp(&view, snapshot) {
+        let label = display_isp_label(&isp.name, mask_public_ip);
+        if !label.trim().is_empty() {
+            return IspLabelState::Label(label);
+        }
+    }
+    let store_needs_admin = scans
+        .iter()
+        .any(|s| s.dir_exists && !s.accessible && s.error.is_some());
+    if ipc_permission_required || store_needs_admin {
+        IspLabelState::PermissionRequired
+    } else {
+        IspLabelState::NoneYet
+    }
+}
+
+fn pick_isp<'a>(view: &'a ViewData, snapshot: Option<&RuntimeSnapshot>) -> Option<&'a IspView> {
+    if let Some(key) = snapshot.and_then(|s| s.net_key.as_deref()) {
+        if let Some(isp) = view
+            .isps
+            .iter()
+            .find(|isp| isp.networks.iter().any(|n| n.net_key == key))
+        {
+            return Some(isp);
+        }
+    }
+    view.isps.first()
+}
+
+fn display_isp_label(label: &str, mask_public_ip: bool) -> String {
+    if mask_public_ip {
+        mask_ips_in_text(label)
+    } else {
+        label.to_string()
+    }
+}
+
 fn run_plain() -> anyhow::Result<()> {
-    let screen = collect_status(false)?;
-    for line in plain_lines(&screen) {
+    let basics = collect_basics()?;
+    for line in plain_lines(&basics.service, &basics.last_write) {
         println!("{line}");
     }
     Ok(())
 }
 
-fn plain_lines(screen: &ServiceStatusScreen) -> Vec<String> {
+fn plain_lines(service: &ServiceState, last_write: &LastWriteState) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
-    match &screen.service {
+    match service {
         ServiceState::NotInstalled => {
             lines.push(crate::i18n::t(crate::i18n::Msg::SvcNotInstalled).to_string());
         }
         state => lines.push(crate::i18n::svc_state_line(state.scm_label())),
     }
-    if let Some((name, age)) = &screen.last_write {
-        lines.push(crate::i18n::svc_last_write(name, *age));
+    if let LastWriteState::Recorded { name, secs } = last_write {
+        lines.push(crate::i18n::svc_last_write(name, *secs));
     }
     lines.push("Get-WinEvent -ProviderName Bosphorus   # full service log".to_string());
     lines
@@ -118,10 +304,10 @@ impl Drop for TermGuard {
     }
 }
 
-fn run_interactive(ascii: bool) -> anyhow::Result<()> {
+fn run_interactive(ascii: bool, mask_public_ip: bool) -> anyhow::Result<()> {
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
-    let mut screen = collect_status(true)?;
+    let mut screen = collect_status(mask_public_ip)?;
     loop {
         terminal.draw(|frame| {
             let area = frame.area();
@@ -137,7 +323,7 @@ fn run_interactive(ascii: bool) -> anyhow::Result<()> {
                         }
                         KeyCode::Char('c') if ctrl => break,
                         KeyCode::Char('r') | KeyCode::Char('R') => {
-                            if let Ok(next) = collect_status(true) {
+                            if let Ok(next) = collect_status(mask_public_ip) {
                                 screen = next;
                             }
                         }
@@ -214,15 +400,17 @@ fn read_tail_lines(path: &Path) -> io::Result<Vec<String>> {
     Ok(lines)
 }
 
-fn newest_profile() -> Option<(String, u64)> {
-    newest_profile_in(&super::profiles_dir())
+fn newest_profile_state() -> LastWriteState {
+    newest_profile_state_in(&super::profiles_dir())
 }
 
-/// Newest `*.json` in `dir` as `(file name, age in seconds)`. `None` if the
-/// directory is missing / unreadable or holds no JSON file.
-fn newest_profile_in(dir: &std::path::Path) -> Option<(String, u64)> {
+fn newest_profile_state_in(dir: &std::path::Path) -> LastWriteState {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => return profile_read_error(e),
+    };
     let mut best: Option<(String, SystemTime)> = None;
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+    for entry in entries.flatten() {
         if entry.path().extension() != Some(OsStr::new("json")) {
             continue;
         }
@@ -237,12 +425,34 @@ fn newest_profile_in(dir: &std::path::Path) -> Option<(String, u64)> {
             best = Some((name, mtime));
         }
     }
-    let (name, mtime) = best?;
-    let age = SystemTime::now()
+    let Some((name, mtime)) = best else {
+        return LastWriteState::NoneYet;
+    };
+    let secs = SystemTime::now()
         .duration_since(mtime)
         .unwrap_or_default()
         .as_secs();
-    Some((name, age))
+    LastWriteState::Recorded { name, secs }
+}
+
+fn profile_read_error(err: io::Error) -> LastWriteState {
+    match err.kind() {
+        io::ErrorKind::NotFound => LastWriteState::NoneYet,
+        io::ErrorKind::PermissionDenied => LastWriteState::ElevationRequired,
+        _ => LastWriteState::Unavailable {
+            detail: err.to_string(),
+        },
+    }
+}
+
+/// Newest `*.json` in `dir` as `(file name, age in seconds)`. `None` if the
+/// directory is missing / unreadable or holds no JSON file.
+#[cfg(test)]
+fn newest_profile_in(dir: &std::path::Path) -> Option<(String, u64)> {
+    match newest_profile_state_in(dir) {
+        LastWriteState::Recorded { name, secs } => Some((name, secs)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -350,6 +560,11 @@ mod tests {
             log_error(denied),
             ServiceLogPanel::ElevationRequired { .. }
         ));
+        let denied = io::Error::new(io::ErrorKind::PermissionDenied, "access denied");
+        assert_eq!(
+            profile_read_error(denied),
+            LastWriteState::ElevationRequired
+        );
         let other = io::Error::other("disk error");
         assert!(matches!(
             log_error(other),
@@ -361,15 +576,13 @@ mod tests {
     fn plain_output_keeps_the_legacy_status_lines() {
         let _guard = lock_lang();
         crate::i18n::set(Lang::En);
-        let running = ServiceStatusScreen {
-            service: ServiceState::Running,
-            last_write: Some(("abc.json".into(), 12)),
-            logs: ServiceLogPanel::ElevationRequired {
-                detail: "denied".into(),
-            },
+        let last_write = LastWriteState::Recorded {
+            name: "abc.json".to_string(),
+            secs: 12,
         };
+        let running = ServiceState::Running;
         assert_eq!(
-            plain_lines(&running),
+            plain_lines(&running, &last_write),
             vec![
                 "Bosphorus service: Running".to_string(),
                 "last learning write: abc.json (12s ago)".to_string(),
@@ -378,20 +591,16 @@ mod tests {
         );
         crate::i18n::set(Lang::Tr);
         assert_eq!(
-            plain_lines(&running),
+            plain_lines(&running, &last_write),
             vec![
                 "Bosphorus hizmeti: Running".to_string(),
                 "son öğrenme yazımı: abc.json (12s önce)".to_string(),
                 "Get-WinEvent -ProviderName Bosphorus   # full service log".to_string(),
             ]
         );
-        let missing = ServiceStatusScreen {
-            service: ServiceState::NotInstalled,
-            last_write: None,
-            logs: ServiceLogPanel::Missing,
-        };
+        let missing = ServiceState::NotInstalled;
         assert_eq!(
-            plain_lines(&missing),
+            plain_lines(&missing, &LastWriteState::NoneYet),
             vec![
                 "Bosphorus hizmeti: kurulu değil.".to_string(),
                 "Get-WinEvent -ProviderName Bosphorus   # full service log".to_string(),
@@ -399,7 +608,7 @@ mod tests {
         );
         crate::i18n::set(Lang::En);
         assert_eq!(
-            plain_lines(&missing),
+            plain_lines(&missing, &LastWriteState::NoneYet),
             vec![
                 "Bosphorus service: not installed.".to_string(),
                 "Get-WinEvent -ProviderName Bosphorus   # full service log".to_string(),
@@ -422,5 +631,120 @@ mod tests {
             let mapped = ServiceState::from_scm_debug(state);
             assert_eq!(mapped.scm_label(), state);
         }
+    }
+
+    #[test]
+    fn uptime_states_follow_service_state_and_process_probe() {
+        assert_eq!(
+            service_uptime(&ServiceState::NotInstalled, None),
+            UptimeState::NotInstalled
+        );
+        assert_eq!(
+            service_uptime(&ServiceState::Stopped, Some(1234)),
+            UptimeState::NotRunning
+        );
+        assert!(matches!(
+            service_uptime(&ServiceState::Running, None),
+            UptimeState::Unavailable { .. }
+        ));
+        // The current process is readable without elevation; this exercises the
+        // real OpenProcess/GetProcessTimes path on Windows.
+        let current = service_uptime(&ServiceState::Running, Some(std::process::id()));
+        assert!(
+            matches!(current, UptimeState::Running { .. }),
+            "current process uptime: {current:?}"
+        );
+    }
+
+    #[test]
+    fn filetime_conversion_matches_unix_epoch() {
+        let unix = 1_700_000_000u64;
+        let ticks = unix * 10_000_000 + 116_444_736_000_000_000;
+        let ft = FILETIME {
+            dwLowDateTime: (ticks & 0xFFFF_FFFF) as u32,
+            dwHighDateTime: (ticks >> 32) as u32,
+        };
+        assert_eq!(filetime_to_unix(ft), unix);
+    }
+
+    #[test]
+    fn isp_label_masking_applies_to_ips_only_when_enabled() {
+        let label = "Network at 192.168.1.5";
+        assert_eq!(display_isp_label(label, true), "Network at 192.168.x.x");
+        assert_eq!(display_isp_label(label, false), label);
+        assert_eq!(
+            display_isp_label("Example Telecom", true),
+            "Example Telecom"
+        );
+    }
+
+    fn meta(name: Option<&str>, human: &str, lookup: &str) -> bosphorus_ui::profiles::NetworkMeta {
+        bosphorus_ui::profiles::NetworkMeta {
+            version: 1,
+            net_key: "netkey123".into(),
+            network_human: human.into(),
+            lookup: lookup.into(),
+            isp_name: name.map(str::to_string),
+            asn: None,
+            public_ip: None,
+            lookup_error: None,
+            detected_at_unix: 0,
+            source: String::new(),
+        }
+    }
+
+    fn scan_with_meta(
+        meta: bosphorus_ui::profiles::NetworkMeta,
+    ) -> bosphorus_ui::profiles::StoreScan {
+        bosphorus_ui::profiles::StoreScan {
+            spec: bosphorus_ui::paths::StoreSpec {
+                kind: bosphorus_ui::paths::StoreKind::User,
+                dir: std::env::temp_dir(),
+            },
+            dir_exists: true,
+            accessible: true,
+            error: None,
+            records: vec![],
+            meta_only: vec![meta],
+        }
+    }
+
+    #[test]
+    fn detected_isp_label_comes_from_snapshot_or_profile_metadata() {
+        let _guard = lock_lang();
+        crate::i18n::set(Lang::En);
+        let snapshot = RuntimeSnapshot {
+            net_key: Some("netkey123".into()),
+            meta: Some(meta(Some("Example Telecom"), "", "ok")),
+            ..RuntimeSnapshot::default()
+        };
+        assert_eq!(
+            isp_label_from_scans(&[], Some(&snapshot), false, false),
+            IspLabelState::Label("Example Telecom".into())
+        );
+        let fallback_scan = scan_with_meta(meta(None, "v2;if4=Ethernet;gw4=192.168.1.5", "failed"));
+        assert_eq!(
+            isp_label_from_scans(std::slice::from_ref(&fallback_scan), None, false, false),
+            IspLabelState::Label("Ethernet (192.168.1.5)".into())
+        );
+        assert_eq!(
+            isp_label_from_scans(&[fallback_scan], None, true, false),
+            IspLabelState::Label("Ethernet (192.168.x.x)".into())
+        );
+        assert_eq!(
+            isp_label_from_scans(&[], None, false, true),
+            IspLabelState::PermissionRequired
+        );
+        assert_eq!(
+            isp_label_from_scans(&[], None, false, false),
+            IspLabelState::NoneYet
+        );
+        crate::i18n::set(Lang::Tr);
+        let fallback_scan = scan_with_meta(meta(None, "v2;gw4=192.168.1.5", "failed"));
+        assert_eq!(
+            isp_label_from_scans(&[fallback_scan], None, false, false),
+            IspLabelState::Label("Ağ: 192.168.1.5".into())
+        );
+        crate::i18n::set(Lang::En);
     }
 }
