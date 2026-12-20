@@ -9,8 +9,6 @@
 //!
 //! Reports are display-only. Callers verify authoritative SCM state separately.
 
-#![allow(dead_code)]
-
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io;
@@ -49,8 +47,7 @@ use windows::Win32::System::Pipes::{
     NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcessToken, WaitForSingleObject,
-    INFINITE,
+    GetCurrentProcess, GetProcessId, OpenProcessToken, WaitForSingleObject, INFINITE,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::UI::Shell::{
@@ -246,6 +243,7 @@ fn user_ace() -> String {
     }
 }
 
+#[cfg(test)]
 fn sddl_preview_for_tests() -> String {
     format!("D:P(A;;GA;;;SY)(A;;GA;;;BA){}", user_ace())
 }
@@ -418,15 +416,6 @@ impl ChildProcess {
         let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
         unsafe { WaitForSingleObject(self.handle, ms) == WAIT_OBJECT_0 }
     }
-
-    fn exit_code(&self) -> Option<u32> {
-        if !self.is_exited() {
-            return None;
-        }
-        let mut code = 0u32;
-        let ok = unsafe { GetExitCodeProcess(self.handle, &mut code) };
-        ok.as_bool().then_some(code)
-    }
 }
 
 impl Drop for ChildProcess {
@@ -490,14 +479,25 @@ pub fn launch_elevated(
     exe: &std::path::Path,
     args: &[OsString],
 ) -> Result<LaunchedChild, LaunchError> {
+    launch_with_verb(exe, args, Some("runas"))
+}
+
+fn launch_with_verb(
+    exe: &std::path::Path,
+    args: &[OsString],
+    verb: Option<&str>,
+) -> Result<LaunchedChild, LaunchError> {
     let params = shell_parameters(args);
-    let verb_w = wide("runas");
+    let verb_w = verb.map(wide);
     let exe_w = wide_os(exe.as_os_str());
     let params_w = wide(&params);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-        lpVerb: PCWSTR(verb_w.as_ptr()),
+        lpVerb: verb_w
+            .as_ref()
+            .map(|v| PCWSTR(v.as_ptr()))
+            .unwrap_or(PCWSTR::null()),
         lpFile: PCWSTR(exe_w.as_ptr()),
         lpParameters: PCWSTR(params_w.as_ptr()),
         lpDirectory: PCWSTR::null(),
@@ -582,26 +582,18 @@ pub(crate) fn shell_parameters(args: &[OsString]) -> String {
 pub enum ChannelOutcome {
     Report {
         report: ActionReport,
-        child_exit_code: Option<u32>,
         rejected_clients: u32,
     },
     Timeout {
-        reason: String,
-        child_exit_code: Option<u32>,
         rejected_clients: u32,
     },
     ChildExitedWithoutReport {
-        exit_code: Option<u32>,
         rejected_clients: u32,
     },
     InvalidReport {
-        reason: String,
-        child_exit_code: Option<u32>,
         rejected_clients: u32,
     },
     IoError {
-        reason: String,
-        child_exit_code: Option<u32>,
         rejected_clients: u32,
     },
 }
@@ -630,10 +622,10 @@ impl ChannelOutcome {
 
 enum ServerResult {
     Report(ActionReport),
-    Timeout(String),
+    Timeout,
     ChildExitedBeforeReport,
-    Invalid(String),
-    Io(String),
+    Invalid,
+    Io,
 }
 
 enum WaitResult {
@@ -799,26 +791,20 @@ fn server_phase(
             return (ServerResult::ChildExitedBeforeReport, rejected);
         }
         if Instant::now() >= deadline {
-            return (
-                ServerResult::Timeout("timed out waiting for elevated helper".to_string()),
-                rejected,
-            );
+            return (ServerResult::Timeout, rejected);
         }
         match connect_once(handle, deadline, child_exited) {
             WaitResult::Complete => {}
             WaitResult::Timeout => {
                 if Instant::now() >= deadline {
-                    return (
-                        ServerResult::Timeout("timed out waiting for elevated helper".to_string()),
-                        rejected,
-                    );
+                    return (ServerResult::Timeout, rejected);
                 }
                 continue;
             }
             WaitResult::ChildExited => {
                 return (ServerResult::ChildExitedBeforeReport, rejected);
             }
-            WaitResult::Error(msg) => return (ServerResult::Io(msg), rejected),
+            WaitResult::Error(_) => return (ServerResult::Io, rejected),
         }
 
         let mut client_pid = 0u32;
@@ -831,8 +817,8 @@ fn server_phase(
 
         let bytes = match read_report_bytes(handle, deadline) {
             Ok(bytes) => bytes,
-            Err((true, reason)) => return (ServerResult::Timeout(reason), rejected),
-            Err((false, reason)) => return (ServerResult::Io(reason), rejected),
+            Err((true, _)) => return (ServerResult::Timeout, rejected),
+            Err((false, _)) => return (ServerResult::Io, rejected),
         };
         let _ = unsafe { DisconnectNamedPipe(handle) };
         if bytes.is_empty() {
@@ -840,7 +826,7 @@ fn server_phase(
         }
         return match parse_wire_report(&bytes, expected_action) {
             Ok(report) => (ServerResult::Report(report), rejected),
-            Err(e) => (ServerResult::Invalid(e.to_string()), rejected),
+            Err(_) => (ServerResult::Invalid, rejected),
         };
     }
 }
@@ -850,15 +836,10 @@ const DEFAULT_CHILD_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct PendingAction {
     rx: Receiver<ChannelOutcome>,
-    child: Arc<ChildProcess>,
     join: Option<JoinHandle<()>>,
 }
 
 impl PendingAction {
-    pub fn pid(&self) -> u32 {
-        self.child.pid()
-    }
-
     pub fn wait_bounded(mut self, timeout: Duration) -> ChannelOutcome {
         match self.rx.recv_timeout(timeout) {
             Ok(outcome) => {
@@ -868,8 +849,6 @@ impl PendingAction {
                 outcome
             }
             Err(_) => ChannelOutcome::Timeout {
-                reason: "timed out waiting for elevated helper".to_string(),
-                child_exit_code: self.child.exit_code(),
                 rejected_clients: 0,
             },
         }
@@ -892,44 +871,29 @@ pub fn start_result_channel(
             let handle = pipe.handle.raw();
             let exited = || worker_process.is_exited();
             let (result, rejected) = server_phase(handle, pid, &expected_action, deadline, &exited);
-            if !worker_process.wait_bounded(DEFAULT_CHILD_EXIT_TIMEOUT) {
-                // Child still running past its exit timeout; report what we have.
-            }
-            let exit_code = worker_process.exit_code();
+            let _ = worker_process.wait_bounded(DEFAULT_CHILD_EXIT_TIMEOUT);
             let outcome = match result {
                 ServerResult::Report(report) => ChannelOutcome::Report {
                     report,
-                    child_exit_code: exit_code,
                     rejected_clients: rejected,
                 },
-                ServerResult::Timeout(reason) => ChannelOutcome::Timeout {
-                    reason,
-                    child_exit_code: exit_code,
+                ServerResult::Timeout => ChannelOutcome::Timeout {
                     rejected_clients: rejected,
                 },
                 ServerResult::ChildExitedBeforeReport => ChannelOutcome::ChildExitedWithoutReport {
-                    exit_code,
                     rejected_clients: rejected,
                 },
-                ServerResult::Invalid(reason) => ChannelOutcome::InvalidReport {
-                    reason,
-                    child_exit_code: exit_code,
+                ServerResult::Invalid => ChannelOutcome::InvalidReport {
                     rejected_clients: rejected,
                 },
-                ServerResult::Io(reason) => ChannelOutcome::IoError {
-                    reason,
-                    child_exit_code: exit_code,
+                ServerResult::Io => ChannelOutcome::IoError {
                     rejected_clients: rejected,
                 },
             };
             let _ = tx.send(outcome);
         })
         .ok();
-    PendingAction {
-        rx,
-        child: process,
-        join,
-    }
+    PendingAction { rx, join }
 }
 
 pub fn default_wait_timeout() -> Duration {
@@ -1076,7 +1040,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_millis(150);
         let started = Instant::now();
         let (res, _) = server_phase(handle, 1, "install", deadline, &|| false);
-        assert!(matches!(res, ServerResult::Timeout(_)));
+        assert!(matches!(res, ServerResult::Timeout));
         assert!(started.elapsed() < Duration::from_secs(2));
         let (res, _) = server_phase(
             handle,
@@ -1091,10 +1055,82 @@ mod tests {
     fn describe(res: &ServerResult) -> String {
         match res {
             ServerResult::Report(r) => format!("Report({:?})", r.action),
-            ServerResult::Timeout(s) => format!("Timeout({s})"),
+            ServerResult::Timeout => "Timeout".into(),
             ServerResult::ChildExitedBeforeReport => "ChildExitedBeforeReport".into(),
-            ServerResult::Invalid(s) => format!("Invalid({s})"),
-            ServerResult::Io(s) => format!("Io({s})"),
+            ServerResult::Invalid => "Invalid".into(),
+            ServerResult::Io => "Io".into(),
+        }
+    }
+
+    fn shell_execute_pipe_round_trip(verb: Option<&str>) -> ChannelOutcome {
+        let pipe = ResultPipe::create().unwrap();
+        let path = pipe.path().to_string();
+        let wire = WireActionReport {
+            version: RESULT_PROTOCOL_VERSION,
+            action: "start".into(),
+            report: sample_report(),
+        };
+        let json = serde_json::to_string(&wire).unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "bosphorus-result-test-{}-{}.json",
+            std::process::id(),
+            rand_suffix()
+        ));
+        std::fs::write(&tmp, format!("{json}\n")).unwrap();
+        let cmd_line = format!("type {}>{}", tmp.display(), path);
+        let args = vec![OsString::from("/C"), OsString::from(cmd_line)];
+        let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| OsString::from("cmd.exe"));
+        let exe = std::path::Path::new(&comspec);
+        let child = launch_with_verb(exe, &args, verb).expect("ShellExecuteExW launch");
+        let pid = child.pid();
+        assert_ne!(pid, 0);
+        let pending = start_result_channel(pipe, child, "start".into());
+        let outcome = pending.wait_bounded(Duration::from_secs(15));
+        let _ = std::fs::remove_file(&tmp);
+        outcome
+    }
+
+    fn rand_suffix() -> u64 {
+        let mut b = [0u8; 8];
+        let _ = unsafe {
+            BCryptGenRandom(
+                BCRYPT_ALG_HANDLE::default(),
+                &mut b,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        u64::from_le_bytes(b)
+    }
+
+    #[test]
+    #[ignore = "live ShellExecuteExW PID/pipe test; run manually"]
+    fn live_shell_execute_exe_pid_matches_pipe_writer() {
+        let outcome = shell_execute_pipe_round_trip(None);
+        match outcome {
+            ChannelOutcome::Report {
+                report,
+                rejected_clients,
+            } => {
+                assert_eq!(report, sample_report());
+                assert_eq!(rejected_clients, 0);
+            }
+            other => panic!("unexpected channel outcome: {other:?}"),
+        }
+    }
+
+    #[test]
+    #[ignore = "live ShellExecuteExW runas PID/pipe test requires accepting UAC"]
+    fn live_runas_shell_execute_exe_pid_matches_pipe_writer() {
+        let outcome = shell_execute_pipe_round_trip(Some("runas"));
+        match outcome {
+            ChannelOutcome::Report {
+                report,
+                rejected_clients,
+            } => {
+                assert_eq!(report, sample_report());
+                assert_eq!(rejected_clients, 0);
+            }
+            other => panic!("unexpected channel outcome: {other:?}"),
         }
     }
 }

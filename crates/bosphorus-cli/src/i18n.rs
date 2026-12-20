@@ -136,8 +136,8 @@ pub fn t(m: Msg) -> &'static str {
         (En, SvcNotInstalled) => "Bosphorus service: not installed.",
         (Tr, SvcNotInstalled) => "Bosphorus hizmeti: kurulu değil.",
 
-        (En, SvcUsage) => "usage: bosphorus service <install|uninstall|run|status>",
-        (Tr, SvcUsage) => "kullanım: bosphorus service <install|uninstall|run|status>",
+        (En, SvcUsage) => "usage: bosphorus service <install|uninstall|run|status|start|stop|restart>",
+        (Tr, SvcUsage) => "kullanım: bosphorus service <install|uninstall|run|status|start|stop|restart>",
 
         (En, PreflightHvci) => "The WinDivert driver would not load. Likely HVCI / Memory Integrity, Smart App Control, or a WDAC policy is blocking it — the service would not start either.",
         (Tr, PreflightHvci) => "WinDivert sürücüsü yüklenemedi. Muhtemelen HVCI / Bellek Bütünlüğü, Smart App Control veya bir WDAC politikası engelliyor — hizmet de başlamaz.",
@@ -359,44 +359,6 @@ pub fn preflight_warn_forced(err: &str) -> String {
     }
 }
 
-pub fn svc_created(name: &str) -> String {
-    match get() {
-        Lang::En => format!("service '{name}' created (LocalSystem, auto-start) and started."),
-        Lang::Tr => {
-            format!("'{name}' hizmeti oluşturuldu (LocalSystem, otomatik-başlangıç) ve başlatıldı.")
-        }
-    }
-}
-
-pub fn svc_deleted(name: &str) -> String {
-    match get() {
-        Lang::En => format!("service '{name}' stopped and deleted."),
-        Lang::Tr => format!("'{name}' hizmeti durduruldu ve silindi."),
-    }
-}
-
-/// The post-install "verify it actually came up" block. The intro is
-/// translated; the PowerShell commands are the same in both languages.
-pub fn install_verification() -> String {
-    let intro = match get() {
-        Lang::En => "\nIMPORTANT — the driver can be blocked at boot with no visible error.\nRun these now to confirm the service actually started:",
-        Lang::Tr => "\nÖNEMLİ — sürücü boot'ta görünür hata vermeden engellenebilir.\nGerçekten başladığını doğrulamak için şimdi şunları çalıştırın:",
-    };
-    format!(
-        "{intro}\n\
-         \n\
-         Get-Service Bosphorus                     # Status = Running olmalı\n\
-         Get-Service WinDivert ; sc.exe query WinDivert\n\
-         Get-WinEvent -LogName Application -MaxEvents 30 |\n\
-         \x20\x20Where-Object ProviderName -eq 'Bosphorus' | Format-List TimeCreated,LevelDisplayName,Message\n\
-         Get-WinEvent -LogName 'Microsoft-Windows-CodeIntegrity/Operational' -MaxEvents 20 |\n\
-         \x20\x20Where-Object Message -match 'WinDivert'\n\
-         Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard |\n\
-         \x20\x20Select-Object -ExpandProperty SecurityServicesRunning       # '2' -> HVCI aktif\n\
-         Get-ChildItem \"$env:ProgramData\\Bosphorus\\profiles\\*.json\" | Select-Object Name,LastWriteTime\n"
-    )
-}
-
 // --- interactive launcher (4b) ---------------------------------------------
 
 /// User declined the UAC prompt.
@@ -406,56 +368,6 @@ pub fn launcher_elevate_cancelled() -> String {
             "Administrator permission was not granted.\nBosphorus was not installed.".into()
         }
         Lang::Tr => "Yönetici izni verilmedi.\nBosphorus kurulmadı.".into(),
-    }
-}
-
-/// Install succeeded (shown by the launcher / its elevated re-spawn).
-pub fn launcher_install_ok() -> String {
-    match get() {
-        Lang::En => "Bosphorus is installed and running.\n\n\
-                     It now works fully automatically in the background and starts with Windows.\n\n\
-                     Re-open this launcher any time and choose \"Show service status\" to check on it."
-            .into(),
-        Lang::Tr => "Bosphorus kuruldu ve çalışıyor.\n\n\
-                     Artık arka planda tamamen otomatik çalışır ve Windows ile birlikte başlar.\n\n\
-                     Kontrol etmek için bu başlatıcıyı tekrar açıp \"Hizmet durumunu göster\"i seçin."
-            .into(),
-    }
-}
-
-/// Uninstall succeeded.
-pub fn launcher_uninstall_ok() -> String {
-    match get() {
-        Lang::En => "The Bosphorus service was removed.".into(),
-        Lang::Tr => "Bosphorus hizmeti kaldırıldı.".into(),
-    }
-}
-
-/// Uninstall failed.
-pub fn launcher_uninstall_failed(err: &str) -> String {
-    match get() {
-        Lang::En => format!("The Bosphorus service could not be removed.\n\n{err}"),
-        Lang::Tr => format!("Bosphorus hizmeti kaldırılamadı.\n\n{err}"),
-    }
-}
-
-/// Install failed (shown by the launcher / its elevated re-spawn).
-pub fn launcher_install_failed(err: &str) -> String {
-    match get() {
-        Lang::En => format!(
-            "Bosphorus could not be installed.\n\n{err}\n\n\
-             If HVCI / Memory Integrity, Smart App Control, or a WDAC policy is active, the \
-             WinDivert driver cannot load. Check the Event Log:\n\
-             \x20\x20\x20\x20Get-WinEvent -LogName Application -MaxEvents 20 |\n\
-             \x20\x20\x20\x20\x20\x20Where-Object ProviderName -eq 'Bosphorus'"
-        ),
-        Lang::Tr => format!(
-            "Bosphorus kurulamadı.\n\n{err}\n\n\
-             HVCI / Bellek Bütünlüğü, Smart App Control veya bir WDAC politikası etkinse \
-             WinDivert sürücüsü yüklenemez. Olay Günlüğünü kontrol edin:\n\
-             \x20\x20\x20\x20Get-WinEvent -LogName Application -MaxEvents 20 |\n\
-             \x20\x20\x20\x20\x20\x20Where-Object ProviderName -eq 'Bosphorus'"
-        ),
     }
 }
 
@@ -522,15 +434,17 @@ mod tests {
     fn launcher_strings_switch_with_the_global_lang() {
         let _guard = lock_lang();
         set(Lang::En);
-        assert!(launcher_install_ok().contains("installed and running"));
-        assert!(launcher_install_failed("x").contains("could not be installed"));
-        assert!(launcher_uninstall_ok().contains("was removed"));
+        assert!(
+            bosphorus_ui::i18n::t(bosphorus_ui::i18n::Msg::ActionInstallSuccess)
+                .contains("installed and running")
+        );
         assert_eq!(t(Msg::MenuRunOnce), "Run once (this session only)");
 
         set(Lang::Tr);
-        assert!(launcher_install_ok().contains("kuruldu ve çalışıyor"));
-        assert!(launcher_install_failed("x").contains("kurulamadı"));
-        assert!(launcher_uninstall_ok().contains("kaldırıldı"));
+        assert!(
+            bosphorus_ui::i18n::t(bosphorus_ui::i18n::Msg::ActionInstallSuccess)
+                .contains("kuruldu ve çalışıyor")
+        );
         assert_eq!(t(Msg::MenuRunOnce), "Bir kez çalıştır (yalnızca bu oturum)");
 
         set(Lang::En);

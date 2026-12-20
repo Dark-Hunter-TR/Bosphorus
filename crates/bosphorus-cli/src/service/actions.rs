@@ -1,0 +1,1059 @@
+//! Service action orchestration: ActionReport rendering, Windows
+//! start/stop/restart/install/uninstall, and verified elevated child flow.
+
+use std::ffi::{OsStr, OsString};
+use std::io::{self, IsTerminal};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use bosphorus_ui::action_report::{ActionOutcome, ActionReport};
+use bosphorus_ui::components::{Step, StepStatus};
+use bosphorus_ui::i18n::{self as ui_i18n, Msg as UiMsg};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+use windows_service::service::{ServiceAccess, ServiceState};
+use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+
+use super::authority::{
+    self, check_ipc_best_effort, is_service_missing_error, poll_scm_state, query_scm_state,
+    query_service_executable, ScmState, ScmTarget,
+};
+use crate::result_channel::{
+    self, launch_elevated, start_result_channel, ChannelOutcome, LaunchError, ResultPipe,
+};
+
+const SCM_ACTION_TIMEOUT: Duration = Duration::from_secs(15);
+const SCM_VERIFY_TIMEOUT: Duration = Duration::from_secs(10);
+const CHILD_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceAction {
+    Install,
+    Uninstall,
+    Start,
+    Stop,
+    Restart,
+}
+
+impl ServiceAction {
+    pub fn parse_name(name: &str) -> Option<Self> {
+        match name {
+            "install" => Some(ServiceAction::Install),
+            "uninstall" => Some(ServiceAction::Uninstall),
+            "start" => Some(ServiceAction::Start),
+            "stop" => Some(ServiceAction::Stop),
+            "restart" => Some(ServiceAction::Restart),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ServiceAction::Install => "install",
+            ServiceAction::Uninstall => "uninstall",
+            ServiceAction::Start => "start",
+            ServiceAction::Stop => "stop",
+            ServiceAction::Restart => "restart",
+        }
+    }
+
+    pub fn title(self) -> String {
+        ui_i18n::t(match self {
+            ServiceAction::Install => UiMsg::ActionInstallTitle,
+            ServiceAction::Uninstall => UiMsg::ActionUninstallTitle,
+            ServiceAction::Start => UiMsg::ActionStartTitle,
+            ServiceAction::Stop => UiMsg::ActionStopTitle,
+            ServiceAction::Restart => UiMsg::ActionRestartTitle,
+        })
+        .to_string()
+    }
+
+    fn success_msg(self) -> UiMsg {
+        match self {
+            ServiceAction::Install => UiMsg::ActionInstallSuccess,
+            ServiceAction::Uninstall => UiMsg::ActionUninstallSuccess,
+            ServiceAction::Start => UiMsg::ActionStartSuccess,
+            ServiceAction::Stop => UiMsg::ActionStopSuccess,
+            ServiceAction::Restart => UiMsg::ActionRestartSuccess,
+        }
+    }
+
+    pub fn expected_target(self) -> ScmTarget {
+        match self {
+            ServiceAction::Install | ServiceAction::Start | ServiceAction::Restart => {
+                ScmTarget::Running
+            }
+            ServiceAction::Stop => ScmTarget::Stopped,
+            ServiceAction::Uninstall => ScmTarget::NotInstalled,
+        }
+    }
+
+    pub fn expected_running(self) -> bool {
+        matches!(
+            self,
+            ServiceAction::Install | ServiceAction::Start | ServiceAction::Restart
+        )
+    }
+}
+
+pub fn action_from_args(args: &[String]) -> Option<ServiceAction> {
+    args.get(1).and_then(|s| ServiceAction::parse_name(s))
+}
+
+fn value_after<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|a| a == key)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+}
+
+pub fn result_pipe_from_args(args: &[String]) -> Option<&str> {
+    value_after(args, "--result-pipe")
+}
+
+fn simple_failed(action: ServiceAction, summary: String) -> ActionReport {
+    ActionReport {
+        action: action.title(),
+        outcome: ActionOutcome::Failed,
+        summary,
+        steps: Vec::new(),
+        details: Vec::new(),
+        notes: Vec::new(),
+    }
+}
+
+fn mark_last(steps: &mut [Step], status: StepStatus, detail: Option<String>) {
+    if let Some(step) = steps.last_mut() {
+        step.status = status;
+        step.detail = detail;
+    }
+}
+
+fn open_service(access: ServiceAccess) -> anyhow::Result<windows_service::service::Service> {
+    let mgr = ServiceManager::local_computer(None::<&OsStr>, ServiceManagerAccess::CONNECT)
+        .map_err(super::map_scm_err)?;
+    mgr.open_service(super::SERVICE_NAME, access).map_err(|e| {
+        if is_service_missing_error(&e) {
+            anyhow::anyhow!(ui_i18n::t(UiMsg::ActionServiceNotInstalled))
+        } else {
+            super::map_scm_err(e)
+        }
+    })
+}
+
+fn wait_for_target(
+    steps: &mut Vec<Step>,
+    target: ScmTarget,
+    timeout: Duration,
+) -> Result<String, String> {
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepWaitState),
+        StepStatus::Running,
+    ));
+    let poll = poll_scm_state(target, timeout);
+    let state_text = match &poll.state {
+        Ok(state) => state.label(),
+        Err(e) => e.clone(),
+    };
+    if poll.matched {
+        mark_last(steps, StepStatus::Ok, Some(state_text.clone()));
+        Ok(state_text)
+    } else {
+        mark_last(steps, StepStatus::Failed, Some(state_text.clone()));
+        Err(ui_i18n::action_scm_summary(&state_text))
+    }
+}
+
+fn execute_start() -> ActionReport {
+    let action = ServiceAction::Start;
+    let title = action.title();
+    let mut steps = Vec::new();
+    let notes = Vec::new();
+    let details = Vec::new();
+    let fail = |steps: Vec<Step>, err: anyhow::Error| ActionReport {
+        action: title.clone(),
+        outcome: ActionOutcome::Failed,
+        summary: err.to_string(),
+        steps,
+        details: details.clone(),
+        notes: notes.clone(),
+    };
+
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepOpenScm),
+        StepStatus::Running,
+    ));
+    let svc = match open_service(ServiceAccess::QUERY_STATUS | ServiceAccess::START) {
+        Ok(svc) => {
+            mark_last(&mut steps, StepStatus::Ok, None);
+            svc
+        }
+        Err(e) => {
+            mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+            return fail(steps, e);
+        }
+    };
+
+    let current = match svc.query_status() {
+        Ok(status) => status.current_state,
+        Err(e) => {
+            let mapped = super::map_scm_err(e);
+            let mut steps = steps;
+            steps.push(Step::new(
+                ui_i18n::t(UiMsg::ActionStepStartService),
+                StepStatus::Failed,
+            ));
+            mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
+            return fail(steps, mapped);
+        }
+    };
+
+    match current {
+        ServiceState::Running => {
+            steps.push(
+                Step::new(
+                    ui_i18n::t(UiMsg::ActionStepStartService),
+                    StepStatus::Skipped,
+                )
+                .with_detail(ui_i18n::t(UiMsg::ActionAlreadyRunning)),
+            );
+            ActionReport {
+                action: title,
+                outcome: ActionOutcome::Success,
+                summary: ui_i18n::t(UiMsg::ActionAlreadyRunning).to_string(),
+                steps,
+                details,
+                notes,
+            }
+        }
+        ServiceState::StartPending => {
+            steps.push(Step::new(
+                ui_i18n::t(UiMsg::ActionStepStartService),
+                StepStatus::Ok,
+            ));
+            match wait_for_target(&mut steps, ScmTarget::Running, SCM_ACTION_TIMEOUT) {
+                Ok(_) => ActionReport {
+                    action: title,
+                    outcome: ActionOutcome::Success,
+                    summary: ui_i18n::t(UiMsg::ActionStartSuccess).to_string(),
+                    steps,
+                    details,
+                    notes,
+                },
+                Err(msg) => fail(steps, anyhow::anyhow!(msg)),
+            }
+        }
+        ServiceState::Stopped => {
+            steps.push(Step::new(
+                ui_i18n::t(UiMsg::ActionStepStartService),
+                StepStatus::Running,
+            ));
+            if let Err(e) = svc.start::<&OsStr>(&[]) {
+                let mapped = super::map_scm_err(e);
+                mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
+                return fail(steps, mapped);
+            }
+            mark_last(&mut steps, StepStatus::Ok, None);
+            match wait_for_target(&mut steps, ScmTarget::Running, SCM_ACTION_TIMEOUT) {
+                Ok(_) => ActionReport {
+                    action: title,
+                    outcome: ActionOutcome::Success,
+                    summary: ui_i18n::t(UiMsg::ActionStartSuccess).to_string(),
+                    steps,
+                    details,
+                    notes,
+                },
+                Err(msg) => fail(steps, anyhow::anyhow!(msg)),
+            }
+        }
+        other => {
+            let state = ScmState::Transitioning(format!("{other:?}"));
+            let summary = ui_i18n::action_scm_summary(&state.label());
+            steps.push(
+                Step::new(
+                    ui_i18n::t(UiMsg::ActionStepStartService),
+                    StepStatus::Failed,
+                )
+                .with_detail(state.label()),
+            );
+            fail(steps, anyhow::anyhow!(summary))
+        }
+    }
+}
+
+fn execute_stop() -> ActionReport {
+    let action = ServiceAction::Stop;
+    let title = action.title();
+    let mut steps = Vec::new();
+    let notes = Vec::new();
+    let details = Vec::new();
+    let fail = |steps: Vec<Step>, err: anyhow::Error| ActionReport {
+        action: title.clone(),
+        outcome: ActionOutcome::Failed,
+        summary: err.to_string(),
+        steps,
+        details: details.clone(),
+        notes: notes.clone(),
+    };
+
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepOpenScm),
+        StepStatus::Running,
+    ));
+    let svc = match open_service(ServiceAccess::QUERY_STATUS | ServiceAccess::STOP) {
+        Ok(svc) => {
+            mark_last(&mut steps, StepStatus::Ok, None);
+            svc
+        }
+        Err(e) => {
+            mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+            return fail(steps, e);
+        }
+    };
+    let current = match svc.query_status() {
+        Ok(status) => status.current_state,
+        Err(e) => {
+            let mapped = super::map_scm_err(e);
+            steps.push(Step::new(
+                ui_i18n::t(UiMsg::ActionStepStopService),
+                StepStatus::Failed,
+            ));
+            mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
+            return fail(steps, mapped);
+        }
+    };
+    match current {
+        ServiceState::Stopped => {
+            steps.push(
+                Step::new(
+                    ui_i18n::t(UiMsg::ActionStepStopService),
+                    StepStatus::Skipped,
+                )
+                .with_detail(ui_i18n::t(UiMsg::ActionAlreadyStopped)),
+            );
+            ActionReport {
+                action: title,
+                outcome: ActionOutcome::Success,
+                summary: ui_i18n::t(UiMsg::ActionAlreadyStopped).to_string(),
+                steps,
+                details,
+                notes,
+            }
+        }
+        ServiceState::StopPending => {
+            steps.push(Step::new(
+                ui_i18n::t(UiMsg::ActionStepStopService),
+                StepStatus::Ok,
+            ));
+            match wait_for_target(&mut steps, ScmTarget::Stopped, SCM_ACTION_TIMEOUT) {
+                Ok(_) => ActionReport {
+                    action: title,
+                    outcome: ActionOutcome::Success,
+                    summary: ui_i18n::t(UiMsg::ActionStopSuccess).to_string(),
+                    steps,
+                    details,
+                    notes,
+                },
+                Err(msg) => fail(steps, anyhow::anyhow!(msg)),
+            }
+        }
+        _ => {
+            steps.push(Step::new(
+                ui_i18n::t(UiMsg::ActionStepStopService),
+                StepStatus::Running,
+            ));
+            if let Err(e) = svc.stop() {
+                let mapped = super::map_scm_err(e);
+                mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
+                return fail(steps, mapped);
+            }
+            mark_last(&mut steps, StepStatus::Ok, None);
+            match wait_for_target(&mut steps, ScmTarget::Stopped, SCM_ACTION_TIMEOUT) {
+                Ok(_) => ActionReport {
+                    action: title,
+                    outcome: ActionOutcome::Success,
+                    summary: ui_i18n::t(UiMsg::ActionStopSuccess).to_string(),
+                    steps,
+                    details,
+                    notes,
+                },
+                Err(msg) => fail(steps, anyhow::anyhow!(msg)),
+            }
+        }
+    }
+}
+
+fn execute_restart() -> ActionReport {
+    let action = ServiceAction::Restart;
+    let title = action.title();
+    let mut steps = Vec::new();
+    let notes = Vec::new();
+    let details = Vec::new();
+    let fail = |steps: Vec<Step>, err: anyhow::Error| ActionReport {
+        action: title.clone(),
+        outcome: ActionOutcome::Failed,
+        summary: err.to_string(),
+        steps,
+        details: details.clone(),
+        notes: notes.clone(),
+    };
+
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepOpenScm),
+        StepStatus::Running,
+    ));
+    let svc = match open_service(
+        ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START,
+    ) {
+        Ok(svc) => {
+            mark_last(&mut steps, StepStatus::Ok, None);
+            svc
+        }
+        Err(e) => {
+            mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+            return fail(steps, e);
+        }
+    };
+    let current = match svc.query_status() {
+        Ok(status) => status.current_state,
+        Err(e) => {
+            let mapped = super::map_scm_err(e);
+            steps.push(Step::new(
+                ui_i18n::t(UiMsg::ActionStepRestartService),
+                StepStatus::Failed,
+            ));
+            mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
+            return fail(steps, mapped);
+        }
+    };
+
+    if current == ServiceState::Stopped {
+        steps.push(
+            Step::new(
+                ui_i18n::t(UiMsg::ActionStepStopService),
+                StepStatus::Skipped,
+            )
+            .with_detail(ui_i18n::t(UiMsg::ActionAlreadyStopped)),
+        );
+    } else {
+        steps.push(Step::new(
+            ui_i18n::t(UiMsg::ActionStepStopService),
+            StepStatus::Running,
+        ));
+        if current != ServiceState::StopPending {
+            if let Err(e) = svc.stop() {
+                let mapped = super::map_scm_err(e);
+                mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
+                return fail(steps, mapped);
+            }
+        }
+        mark_last(&mut steps, StepStatus::Ok, None);
+        if let Err(msg) = wait_for_target(&mut steps, ScmTarget::Stopped, SCM_ACTION_TIMEOUT) {
+            return fail(steps, anyhow::anyhow!(msg));
+        }
+    }
+
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepStartService),
+        StepStatus::Running,
+    ));
+    if let Err(e) = svc.start::<&OsStr>(&[]) {
+        let mapped = super::map_scm_err(e);
+        mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
+        return fail(steps, mapped);
+    }
+    mark_last(&mut steps, StepStatus::Ok, None);
+    match wait_for_target(&mut steps, ScmTarget::Running, SCM_ACTION_TIMEOUT) {
+        Ok(_) => ActionReport {
+            action: title,
+            outcome: ActionOutcome::Success,
+            summary: ui_i18n::t(UiMsg::ActionRestartSuccess).to_string(),
+            steps,
+            details,
+            notes,
+        },
+        Err(msg) => fail(steps, anyhow::anyhow!(msg)),
+    }
+}
+
+pub fn execute_action(action: ServiceAction, args: &[String]) -> ActionReport {
+    crate::i18n::set(crate::resolve_lang(args));
+    match action {
+        ServiceAction::Install => match super::install::parse_args(args) {
+            Ok(opts) => super::install::execute(&opts),
+            Err(e) => simple_failed(action, e.to_string()),
+        },
+        ServiceAction::Uninstall => super::uninstall::execute(args.iter().any(|a| a == "--purge")),
+        ServiceAction::Start => execute_start(),
+        ServiceAction::Stop => execute_stop(),
+        ServiceAction::Restart => execute_restart(),
+    }
+}
+
+fn channel_outcome_parts(
+    outcome: ChannelOutcome,
+) -> (Option<ActionReport>, Option<UiMsg>, Vec<String>, u32) {
+    let rejected = outcome.rejected_clients();
+    let (report, status, notes) = match outcome {
+        ChannelOutcome::Report { report, .. } => (
+            Some(report),
+            Some(UiMsg::ActionHelperReportReceived),
+            Vec::new(),
+        ),
+        ChannelOutcome::Timeout { .. } => (
+            None,
+            Some(UiMsg::ActionHelperReportMissing),
+            vec![ui_i18n::t(UiMsg::ActionNoteHelperTimeout).to_string()],
+        ),
+        ChannelOutcome::ChildExitedWithoutReport { .. } => (
+            None,
+            Some(UiMsg::ActionHelperReportMissing),
+            vec![ui_i18n::t(UiMsg::ActionNoteHelperExited).to_string()],
+        ),
+        ChannelOutcome::InvalidReport { .. } => (
+            None,
+            Some(UiMsg::ActionHelperReportRejected),
+            vec![ui_i18n::t(UiMsg::ActionNoteReportInvalid).to_string()],
+        ),
+        ChannelOutcome::IoError { .. } => (
+            None,
+            Some(UiMsg::ActionHelperReportMissing),
+            vec![ui_i18n::t(UiMsg::ActionNoteReportMissing).to_string()],
+        ),
+    };
+    (report, status, notes, rejected)
+}
+
+fn finalize_report(
+    action: ServiceAction,
+    report: Option<ActionReport>,
+    helper_pid: Option<u32>,
+    helper_status: Option<UiMsg>,
+    notes: Vec<String>,
+    rejected_clients: u32,
+) -> ActionReport {
+    let poll = poll_scm_state(action.expected_target(), SCM_VERIFY_TIMEOUT);
+    let scm_ok = poll.matched;
+    let scm_text = match &poll.state {
+        Ok(state) => state.label(),
+        Err(e) => e.clone(),
+    };
+    let ipc = check_ipc_best_effort();
+    merge_verification(
+        action,
+        report,
+        helper_pid,
+        helper_status,
+        notes,
+        rejected_clients,
+        scm_ok,
+        scm_text,
+        ipc,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merge_verification(
+    action: ServiceAction,
+    mut report: Option<ActionReport>,
+    helper_pid: Option<u32>,
+    helper_status: Option<UiMsg>,
+    mut notes: Vec<String>,
+    rejected_clients: u32,
+    scm_ok: bool,
+    scm_text: String,
+    ipc: authority::IpcCheck,
+) -> ActionReport {
+    let had_report = report.is_some();
+    let mut rep = report.take().unwrap_or_else(|| ActionReport {
+        action: action.title(),
+        outcome: ActionOutcome::Failed,
+        summary: String::new(),
+        steps: Vec::new(),
+        details: Vec::new(),
+        notes: Vec::new(),
+    });
+    rep.action = action.title();
+
+    if let Some(pid) = helper_pid {
+        rep.details.push((
+            ui_i18n::t(UiMsg::ActionDetailHelperPid).to_string(),
+            pid.to_string(),
+        ));
+        let status = match helper_status {
+            Some(UiMsg::ActionHelperReportReceived) => StepStatus::Ok,
+            _ => StepStatus::Failed,
+        };
+        let detail = helper_status.map(|m| ui_i18n::t(m).to_string());
+        let mut helper_step = Step::new(ui_i18n::t(UiMsg::ActionStepHelper), status);
+        if let Some(detail) = &detail {
+            helper_step = helper_step.with_detail(detail.clone());
+        }
+        rep.steps.push(helper_step);
+        if let Some(detail) = detail {
+            rep.details.push((
+                ui_i18n::t(UiMsg::ActionDetailHelperReport).to_string(),
+                detail,
+            ));
+        }
+    }
+    if rejected_clients > 0 {
+        notes.push(ui_i18n::action_rejected_clients(rejected_clients));
+    }
+
+    rep.steps.push(
+        Step::new(
+            ui_i18n::t(UiMsg::ActionStepVerifyScm),
+            if scm_ok {
+                StepStatus::Ok
+            } else {
+                StepStatus::Failed
+            },
+        )
+        .with_detail(scm_text.clone()),
+    );
+    rep.details.push((
+        ui_i18n::t(UiMsg::ActionDetailScmState).to_string(),
+        scm_text.clone(),
+    ));
+
+    let ipc_mismatch = ipc.disagrees(action.expected_running());
+    let ipc_text = ipc.detail_text();
+    rep.steps.push(
+        Step::new(
+            ui_i18n::t(UiMsg::ActionStepVerifyIpc),
+            if ipc_mismatch {
+                StepStatus::Failed
+            } else {
+                StepStatus::Ok
+            },
+        )
+        .with_detail(ipc_text.clone()),
+    );
+    rep.details.push((
+        ui_i18n::t(UiMsg::ActionDetailIpcCheck).to_string(),
+        ipc_text,
+    ));
+    if ipc_mismatch {
+        notes.push(ui_i18n::t(UiMsg::ActionNoteIpcMismatch).to_string());
+    }
+
+    let report_success = had_report && rep.outcome != ActionOutcome::Failed;
+    let scm_report_mismatch = had_report && (report_success != scm_ok);
+    if scm_report_mismatch {
+        notes.push(ui_i18n::t(UiMsg::ActionNoteScmMismatch).to_string());
+    }
+    let mismatch = scm_report_mismatch || ipc_mismatch;
+
+    let final_outcome = if mismatch || !scm_ok {
+        ActionOutcome::Failed
+    } else if !had_report || rep.outcome == ActionOutcome::Warning {
+        ActionOutcome::Warning
+    } else {
+        ActionOutcome::Success
+    };
+
+    if !had_report {
+        rep.summary = if scm_ok {
+            ui_i18n::t(action.success_msg()).to_string()
+        } else {
+            ui_i18n::action_scm_summary(&scm_text)
+        };
+    } else if mismatch {
+        rep.summary = ui_i18n::action_scm_summary(&scm_text);
+    } else if rep.summary.trim().is_empty() {
+        rep.summary = ui_i18n::t(action.success_msg()).to_string();
+    }
+
+    rep.outcome = final_outcome;
+    rep.notes.extend(notes);
+    rep
+}
+
+fn resolve_elevated_exe(action: ServiceAction) -> Result<PathBuf, String> {
+    let state = query_scm_state().map_err(|e| e.to_string())?;
+    if matches!(state, ScmState::NotInstalled) {
+        if action == ServiceAction::Install {
+            return std::env::current_exe().map_err(|e| e.to_string());
+        }
+        return Err(ui_i18n::t(UiMsg::ActionServiceNotInstalled).to_string());
+    }
+    let exe = query_service_executable().map_err(|e| e.to_string())?;
+    if authority::is_protected_install_path(&exe) {
+        Ok(exe)
+    } else {
+        Err(ui_i18n::action_protected_path_error(&exe.to_string_lossy()))
+    }
+}
+
+pub fn run_local_action(action: ServiceAction, args: &[String]) -> ActionReport {
+    let raw = execute_action(action, args);
+    finalize_report(action, Some(raw), None, None, Vec::new(), 0)
+}
+
+pub fn run_elevated_action(action: ServiceAction, args: &[String]) -> ActionReport {
+    let pipe = match ResultPipe::create() {
+        Ok(pipe) => pipe,
+        Err(e) => {
+            return simple_failed(action, ui_i18n::action_helper_launch_failed(&e.to_string()))
+        }
+    };
+    let launch_exe = match resolve_elevated_exe(action) {
+        Ok(exe) => exe,
+        Err(summary) => return simple_failed(action, summary),
+    };
+    let mut child_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    child_args.push("--result-pipe".into());
+    child_args.push(pipe.path().into());
+    let child = match launch_elevated(&launch_exe, &child_args) {
+        Ok(child) => child,
+        Err(LaunchError::Cancelled) => {
+            return simple_failed(
+                action,
+                ui_i18n::t(UiMsg::ActionElevationCancelled).to_string(),
+            )
+        }
+        Err(LaunchError::Failed(msg)) => {
+            return simple_failed(action, ui_i18n::action_helper_launch_failed(&msg))
+        }
+    };
+    let pid = child.pid();
+    let pending = start_result_channel(pipe, child, action.as_str().to_string());
+    let outcome = pending.wait_bounded(result_channel::default_wait_timeout());
+    let (report, status, notes, rejected) = channel_outcome_parts(outcome);
+    finalize_report(action, report, Some(pid), status, notes, rejected)
+}
+
+pub fn run_child(args: &[String], pipe_path: &str) -> anyhow::Result<()> {
+    let action =
+        action_from_args(args).ok_or_else(|| anyhow::anyhow!("unsupported service action"))?;
+    let report = execute_action(action, args);
+    let failed = report.outcome == ActionOutcome::Failed;
+    result_channel::send_action_report(pipe_path, action.as_str(), report, CHILD_SEND_TIMEOUT)?;
+    if failed {
+        anyhow::bail!("service action failed");
+    }
+    Ok(())
+}
+
+pub fn report_result(report: &ActionReport) -> anyhow::Result<()> {
+    if report.outcome == ActionOutcome::Failed {
+        anyhow::bail!("service action failed");
+    }
+    Ok(())
+}
+
+fn wants_plain(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--plain")
+        || std::env::var_os("BOSPHORUS_PLAIN").is_some()
+        || std::env::var("TERM")
+            .map(|t| t.eq_ignore_ascii_case("dumb"))
+            .unwrap_or(false)
+        || !io::stdout().is_terminal()
+        || !io::stdin().is_terminal()
+}
+
+pub fn display_report(report: &ActionReport, args: &[String]) -> anyhow::Result<()> {
+    if wants_plain(args) {
+        for line in report.plain_lines() {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+    let ascii =
+        args.iter().any(|a| a == "--ascii") || std::env::var_os("BOSPHORUS_ASCII").is_some();
+    match render_report_screen(report, ascii) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            for line in report.plain_lines() {
+                println!("{line}");
+            }
+            Ok(())
+        }
+    }
+}
+
+struct ReportTermGuard;
+
+impl ReportTermGuard {
+    fn enter() -> anyhow::Result<Self> {
+        enable_raw_mode()?;
+        if let Err(e) = execute!(io::stdout(), EnterAlternateScreen) {
+            let _ = disable_raw_mode();
+            return Err(e.into());
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for ReportTermGuard {
+    fn drop(&mut self) {
+        let mut stdout = io::stdout();
+        let _ = execute!(stdout, LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+    }
+}
+
+fn render_report_screen(report: &ActionReport, ascii: bool) -> anyhow::Result<()> {
+    let guard = ReportTermGuard::enter()?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+    let result = (|| -> anyhow::Result<()> {
+        loop {
+            terminal.draw(|frame| {
+                let area = frame.area();
+                report.render(frame, area, ascii);
+            })?;
+            if event::poll(Duration::from_millis(100))? {
+                match event::read()? {
+                    Event::Key(key) if key.kind != KeyEventKind::Release => {
+                        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                        match key.code {
+                            KeyCode::Char('q')
+                            | KeyCode::Char('Q')
+                            | KeyCode::Esc
+                            | KeyCode::Enter => break,
+                            KeyCode::Char('c') if ctrl => break,
+                            _ => {}
+                        }
+                    }
+                    Event::Resize(_, _) => {}
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    })();
+    drop(guard);
+    result
+}
+
+pub fn run_command(args: &[String]) -> anyhow::Result<()> {
+    let action =
+        action_from_args(args).ok_or_else(|| anyhow::anyhow!("unsupported service action"))?;
+    let report = if crate::launcher::is_elevated() {
+        run_local_action(action, args)
+    } else if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        // Scripts/non-TTY callers must not block on an interactive UAC prompt.
+        simple_failed(
+            action,
+            crate::i18n::t(crate::i18n::Msg::NeedAdmin).to_string(),
+        )
+    } else {
+        run_elevated_action(action, args)
+    };
+    display_report(&report, args)?;
+    report_result(&report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bosphorus_ui::i18n::Lang;
+
+    fn sample_report(action: ServiceAction, outcome: ActionOutcome) -> ActionReport {
+        ActionReport {
+            action: action.title(),
+            outcome,
+            summary: "child summary".into(),
+            steps: vec![Step::new("child step", StepStatus::Ok)],
+            details: vec![("child detail".into(), "value".into())],
+            notes: vec![],
+        }
+    }
+
+    #[test]
+    fn action_allowlist_parses_only_fixed_names() {
+        for (name, action) in [
+            ("install", ServiceAction::Install),
+            ("uninstall", ServiceAction::Uninstall),
+            ("start", ServiceAction::Start),
+            ("stop", ServiceAction::Stop),
+            ("restart", ServiceAction::Restart),
+        ] {
+            assert_eq!(ServiceAction::parse_name(name), Some(action));
+            assert_eq!(action.as_str(), name);
+        }
+        assert_eq!(ServiceAction::parse_name("run"), None);
+        assert_eq!(ServiceAction::parse_name("status"), None);
+        assert_eq!(ServiceAction::parse_name("restart --evil"), None);
+    }
+
+    fn ipc_reachable(ready: bool, service_mode: bool) -> authority::IpcCheck {
+        authority::IpcCheck::Reachable {
+            service_mode,
+            ready,
+            app_version: "1.0".into(),
+            core_version: "1.0".into(),
+        }
+    }
+
+    #[test]
+    fn merge_flags_scm_report_mismatch_but_not_ipc_permission_required() {
+        let _guard = crate::i18n::lock_lang();
+        crate::i18n::set(Lang::En);
+        let report = merge_verification(
+            ServiceAction::Start,
+            Some(sample_report(ServiceAction::Start, ActionOutcome::Success)),
+            Some(4321),
+            Some(UiMsg::ActionHelperReportReceived),
+            vec![],
+            0,
+            true,
+            "Running".into(),
+            authority::IpcCheck::PermissionRequired,
+        );
+        assert_eq!(report.outcome, ActionOutcome::Success);
+        let ipc_detail = report
+            .details
+            .iter()
+            .find(|(k, _)| k == "IPC check")
+            .map(|(_, v)| v.as_str())
+            .unwrap();
+        assert_eq!(ipc_detail, "administrator permission required");
+        assert!(!report.notes.iter().any(|n| n.contains("disagrees")));
+
+        let mismatch = merge_verification(
+            ServiceAction::Start,
+            Some(sample_report(ServiceAction::Start, ActionOutcome::Success)),
+            Some(4321),
+            Some(UiMsg::ActionHelperReportReceived),
+            vec![],
+            2,
+            false,
+            "Stopped".into(),
+            authority::IpcCheck::PermissionRequired,
+        );
+        assert_eq!(mismatch.outcome, ActionOutcome::Failed);
+        assert!(mismatch
+            .notes
+            .iter()
+            .any(|n| n.contains("Report and authoritative SCM state disagree")));
+        assert!(mismatch
+            .notes
+            .iter()
+            .any(|n| n.contains("Rejected 2 connection")));
+        crate::i18n::set(Lang::En);
+    }
+
+    #[test]
+    fn merge_handles_missing_report_and_readable_ipc_disagreement() {
+        let _guard = crate::i18n::lock_lang();
+        crate::i18n::set(Lang::En);
+        let fallback = merge_verification(
+            ServiceAction::Install,
+            None,
+            Some(100),
+            Some(UiMsg::ActionHelperReportMissing),
+            vec!["helper note".into()],
+            0,
+            true,
+            "Running".into(),
+            authority::IpcCheck::PermissionRequired,
+        );
+        assert_eq!(fallback.outcome, ActionOutcome::Warning);
+        assert_eq!(fallback.summary, "Service installed and running.");
+        assert!(fallback.notes.contains(&"helper note".to_string()));
+
+        let failed = merge_verification(
+            ServiceAction::Stop,
+            None,
+            Some(100),
+            Some(UiMsg::ActionHelperReportMissing),
+            vec![],
+            0,
+            false,
+            "Running".into(),
+            authority::IpcCheck::PermissionRequired,
+        );
+        assert_eq!(failed.outcome, ActionOutcome::Failed);
+        assert_eq!(failed.summary, "Authoritative SCM state: Running");
+
+        let ipc_bad = merge_verification(
+            ServiceAction::Stop,
+            Some(sample_report(ServiceAction::Stop, ActionOutcome::Success)),
+            None,
+            None,
+            vec![],
+            0,
+            true,
+            "Stopped".into(),
+            ipc_reachable(true, true),
+        );
+        assert_eq!(ipc_bad.outcome, ActionOutcome::Failed);
+        assert!(ipc_bad
+            .notes
+            .iter()
+            .any(|n| n.contains("Service IPC is readable and disagrees")));
+
+        let ipc_ok = merge_verification(
+            ServiceAction::Start,
+            Some(sample_report(ServiceAction::Start, ActionOutcome::Success)),
+            None,
+            None,
+            vec![],
+            0,
+            true,
+            "Running".into(),
+            ipc_reachable(true, true),
+        );
+        assert_eq!(ipc_ok.outcome, ActionOutcome::Success);
+        crate::i18n::set(Lang::En);
+    }
+
+    #[test]
+    fn merge_failed_report_with_matching_scm_state_is_a_mismatch() {
+        let _guard = crate::i18n::lock_lang();
+        crate::i18n::set(Lang::Tr);
+        let report = merge_verification(
+            ServiceAction::Start,
+            Some(sample_report(ServiceAction::Start, ActionOutcome::Failed)),
+            None,
+            None,
+            vec![],
+            0,
+            true,
+            "Çalışıyor".into(),
+            authority::IpcCheck::PermissionRequired,
+        );
+        assert_eq!(report.outcome, ActionOutcome::Failed);
+        assert_eq!(report.summary, "Yetkili SCM durumu: Çalışıyor");
+        assert!(report
+            .notes
+            .iter()
+            .any(|n| n == "Rapor ile yetkili SCM durumu uyuşmuyor."));
+        assert_eq!(
+            report
+                .details
+                .iter()
+                .find(|(k, _)| k == "IPC denetimi")
+                .map(|(_, v)| v.as_str()),
+            Some("yönetici izni gerekli")
+        );
+        crate::i18n::set(Lang::En);
+    }
+
+    #[test]
+    fn action_report_plain_and_rich_render_hostile_strings() {
+        let hostile = "\x1b[31mEVIL\x1b[0m\u{202e}";
+        let report = ActionReport {
+            action: format!("Action {hostile}"),
+            outcome: ActionOutcome::Failed,
+            summary: format!("summary {hostile}"),
+            steps: vec![Step::new(format!("step {hostile}"), StepStatus::Failed)],
+            details: vec![(format!("label {hostile}"), format!("value {hostile}"))],
+            notes: vec![format!("note {hostile}")],
+        };
+        let _guard = crate::i18n::lock_lang();
+        crate::i18n::set(Lang::En);
+        let plain = report.plain_lines().join("\n");
+        assert!(plain.contains("EVIL"));
+        assert!(!plain.contains('\x1b'));
+        assert!(!plain.contains('\u{202e}'));
+    }
+}

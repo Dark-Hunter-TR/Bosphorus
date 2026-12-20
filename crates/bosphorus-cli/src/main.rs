@@ -206,9 +206,7 @@ fn windows_ui_is_turkish() -> bool {
 /// Smart App Control, no Administrator) the freshly opened window closed
 /// before anyone could read why. Only called where the console is known to be
 /// either a normal shell (this is a no-op past the `is_double_click` check —
-/// exact same exit code, no pause) or one of those two visible re-spawns:
-/// never call it from the hidden `service install/uninstall --from-launcher`
-/// path, which reports through a MessageBox and has no one to press Enter.
+/// exact same exit code, no pause) or one of those two visible re-spawns.
 fn finish(result: anyhow::Result<()>) -> ! {
     let code = match &result {
         Ok(()) => 0,

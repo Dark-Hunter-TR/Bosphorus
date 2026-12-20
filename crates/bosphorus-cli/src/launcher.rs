@@ -8,8 +8,8 @@
 //!
 //! Both actions self-elevate through UAC (`ShellExecuteW "runas"`) when the
 //! process is not already Administrator: "run once" re-spawns `--engine` in a
-//! new window, "install"/"uninstall" re-spawns the matching `service` sub-
-//! command with `--from-launcher` so it reports its result in a MessageBox.
+//! new window, "install"/"uninstall" run through the verified elevated result
+//! channel and show the resulting ActionReport in a MessageBox.
 //!
 //! Running `bosphorus` with no arguments *from a shell* is unchanged: print
 //! the CLI usage and exit 2.
@@ -30,9 +30,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::i18n::{self, Msg};
 
-/// Marker appended to an elevated re-spawn's argv so the `service` sub-command
-/// pops a MessageBox with its result (the re-spawn's console is hidden).
-pub const FROM_LAUNCHER_FLAG: &str = "--from-launcher";
+fn action_args(action: &str, lang: i18n::Lang) -> Vec<String> {
+    vec![
+        "service".into(),
+        action.into(),
+        "--lang".into(),
+        lang_code(lang).into(),
+    ]
+}
 
 // --------------------------------------------------------------------------- //
 //  Pure decision layer (unit-tested)
@@ -195,25 +200,21 @@ fn lang_code(l: i18n::Lang) -> &'static str {
 }
 
 /// Elevated re-spawn argv for "install as a service".
+#[cfg(test)]
 pub fn elevated_install_args(lang: i18n::Lang) -> Vec<OsString> {
-    vec![
-        "service".into(),
-        "install".into(),
-        "--lang".into(),
-        lang_code(lang).into(),
-        FROM_LAUNCHER_FLAG.into(),
-    ]
+    action_args("install", lang)
+        .into_iter()
+        .map(OsString::from)
+        .collect()
 }
 
 /// Elevated re-spawn argv for "uninstall the service".
+#[cfg(test)]
 pub fn elevated_uninstall_args(lang: i18n::Lang) -> Vec<OsString> {
-    vec![
-        "service".into(),
-        "uninstall".into(),
-        "--lang".into(),
-        lang_code(lang).into(),
-        FROM_LAUNCHER_FLAG.into(),
-    ]
+    action_args("uninstall", lang)
+        .into_iter()
+        .map(OsString::from)
+        .collect()
 }
 
 /// Elevated re-spawn argv for "run once" — straight into `--engine`, no
@@ -262,52 +263,47 @@ pub fn run() -> anyhow::Result<()> {
         ResolvedAction::ElevateAndSelfTest => elevate(elevated_selftest_args(i18n::get()), false),
 
         ResolvedAction::InstallHere => {
-            let res = crate::service::install::install(&install_opts());
-            show_install_result(&res);
-            res
+            let report = crate::service::actions::run_local_action(
+                crate::service::actions::ServiceAction::Install,
+                &action_args("install", i18n::get()),
+            );
+            show_action_report(&report);
+            crate::service::actions::report_result(&report)
         }
-        ResolvedAction::ElevateAndInstall => elevate(elevated_install_args(i18n::get()), true),
+        ResolvedAction::ElevateAndInstall => {
+            let report = crate::service::actions::run_elevated_action(
+                crate::service::actions::ServiceAction::Install,
+                &action_args("install", i18n::get()),
+            );
+            show_action_report(&report);
+            crate::service::actions::report_result(&report)
+        }
 
         ResolvedAction::UninstallHere => {
-            let res = crate::service::uninstall::run(&["service".into(), "uninstall".into()]);
-            match &res {
-                Ok(()) => info_box(&i18n::launcher_uninstall_ok()),
-                Err(e) => error_box(&i18n::launcher_uninstall_failed(&e.to_string())),
-            }
-            res
+            let report = crate::service::actions::run_local_action(
+                crate::service::actions::ServiceAction::Uninstall,
+                &action_args("uninstall", i18n::get()),
+            );
+            show_action_report(&report);
+            crate::service::actions::report_result(&report)
         }
-        ResolvedAction::ElevateAndUninstall => elevate(elevated_uninstall_args(i18n::get()), true),
+        ResolvedAction::ElevateAndUninstall => {
+            let report = crate::service::actions::run_elevated_action(
+                crate::service::actions::ServiceAction::Uninstall,
+                &action_args("uninstall", i18n::get()),
+            );
+            show_action_report(&report);
+            crate::service::actions::report_result(&report)
+        }
     }
 }
 
-fn install_opts() -> crate::service::install::Opts {
-    crate::service::install::Opts {
-        lang: i18n::get(),
-        enable_overlap: false,
-        quic: bosphorus_core::config::QuicPolicy::default(),
-        profile_dir: None,
-        install_dir: None,
-        start_demand: false,
-        force: false,
-        isp_lookup: None,
-    }
-}
-
-/// MessageBox the outcome of an install. Also called by the elevated
-/// `service install --from-launcher` re-spawn.
-pub fn show_install_result(res: &anyhow::Result<()>) {
-    match res {
-        Ok(()) => info_box(&i18n::launcher_install_ok()),
-        Err(e) => error_box(&i18n::launcher_install_failed(&e.to_string())),
-    }
-}
-
-/// MessageBox the outcome of an uninstall. Called by the elevated
-/// `service uninstall --from-launcher` re-spawn.
-pub fn show_uninstall_result(res: &anyhow::Result<()>) {
-    match res {
-        Ok(()) => info_box(&i18n::launcher_uninstall_ok()),
-        Err(e) => error_box(&i18n::launcher_uninstall_failed(&e.to_string())),
+fn show_action_report(report: &bosphorus_ui::action_report::ActionReport) {
+    let body = report.plain_lines().join("\n");
+    match report.outcome {
+        bosphorus_ui::action_report::ActionOutcome::Success
+        | bosphorus_ui::action_report::ActionOutcome::Warning => info_box(&body),
+        bosphorus_ui::action_report::ActionOutcome::Failed => error_box(&body),
     }
 }
 
@@ -850,11 +846,11 @@ mod tests {
     fn elevated_reinvoke_argv_per_action() {
         assert_eq!(
             as_strs(&elevated_install_args(Lang::En)),
-            ["service", "install", "--lang", "en", "--from-launcher"]
+            ["service", "install", "--lang", "en"]
         );
         assert_eq!(
             as_strs(&elevated_uninstall_args(Lang::Tr)),
-            ["service", "uninstall", "--lang", "tr", "--from-launcher"]
+            ["service", "uninstall", "--lang", "tr"]
         );
         assert_eq!(
             as_strs(&elevated_run_args(Lang::En)),
@@ -871,7 +867,7 @@ mod tests {
     fn shell_parameters_quote_args_for_windows() {
         assert_eq!(
             shell_parameters(&elevated_install_args(Lang::En)),
-            "service install --lang en --from-launcher"
+            "service install --lang en"
         );
         assert_eq!(
             shell_parameters(&[

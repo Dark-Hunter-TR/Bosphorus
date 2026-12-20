@@ -26,7 +26,7 @@ pub struct Opts {
     pub isp_lookup: Option<bool>,
 }
 
-pub fn run(args: &[String]) -> anyhow::Result<()> {
+pub fn parse_args(args: &[String]) -> anyhow::Result<Opts> {
     let isp_lookup = match value_after(args, "--isp-lookup") {
         Some(v) => Some(bosphorus_ui::paths::parse_isp_lookup_arg(v).ok_or_else(|| {
             anyhow::anyhow!("unknown --isp-lookup value {v:?} (expected auto or off)")
@@ -45,57 +45,89 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         force: args.iter().any(|a| a == "--force"),
         isp_lookup,
     };
-    crate::i18n::set(opts.lang);
-
-    // Elevated re-spawn from the double-click launcher: its console is hidden,
-    // so also surface the outcome in a MessageBox.
-    let from_launcher = args
-        .iter()
-        .any(|a| a == crate::launcher::FROM_LAUNCHER_FLAG);
-    let res = install(&opts);
-    if from_launcher {
-        crate::launcher::show_install_result(&res);
-    }
-    res
+    Ok(opts)
 }
 
-/// Shared with the interactive launcher (4b). Console output only — the
-/// launcher adds the MessageBox itself from the returned `Result`.
-pub fn install(opts: &Opts) -> anyhow::Result<()> {
-    println!("{}", crate::i18n::t(crate::i18n::Msg::DiscoveryWarning));
-    println!();
+pub fn execute(opts: &Opts) -> bosphorus_ui::action_report::ActionReport {
+    use bosphorus_ui::action_report::{ActionOutcome, ActionReport};
+    use bosphorus_ui::components::{Step, StepStatus};
+    use bosphorus_ui::i18n::{self as ui_i18n, Msg as UiMsg};
 
+    crate::i18n::set(opts.lang);
+    let title = ui_i18n::t(UiMsg::ActionInstallTitle).to_string();
+    let mut steps: Vec<Step> = Vec::new();
+    let mut notes: Vec<String> = vec![ui_i18n::t(UiMsg::ActionDiscoveryWarning).to_string()];
+    let details: Vec<(String, String)> = Vec::new();
+    let fail = |steps: Vec<Step>,
+                notes: Vec<String>,
+                details: Vec<(String, String)>,
+                err: anyhow::Error| ActionReport {
+        action: title.clone(),
+        outcome: ActionOutcome::Failed,
+        summary: err.to_string(),
+        steps,
+        details,
+        notes,
+    };
+
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepCheckOptions),
+        StepStatus::Running,
+    ));
     if let Some(profile_dir) = &opts.profile_dir {
-        validate_service_profile_dir(profile_dir)?;
+        if let Err(e) = validate_service_profile_dir(profile_dir) {
+            mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+            return fail(steps, notes, details, e);
+        }
     }
+    let exe = match resolve_exe(opts) {
+        Ok(exe) => {
+            if let Err(e) = preflight_windivert(
+                exe.parent().unwrap_or_else(|| std::path::Path::new(".")),
+                opts.force,
+            ) {
+                mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+                return fail(steps, notes, details, e);
+            }
+            mark_last(&mut steps, StepStatus::Ok, Some(exe.display().to_string()));
+            exe
+        }
+        Err(e) => {
+            mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+            return fail(steps, notes, details, e);
+        }
+    };
 
-    let exe = resolve_exe(opts)?;
-    preflight_windivert(
-        exe.parent().unwrap_or_else(|| std::path::Path::new(".")),
-        opts.force,
-    )?;
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepPrepareFiles),
+        StepStatus::Running,
+    ));
+    let prep: anyhow::Result<()> = (|| {
+        let data_dir = super::data_dir();
+        let profile_dir = opts.profile_dir.clone().unwrap_or_else(super::profiles_dir);
+        std::fs::create_dir_all(&data_dir)?;
+        std::fs::create_dir_all(&profile_dir)?;
+        std::fs::create_dir_all(super::logs_dir())?;
+        // G14/B5: when using the default %ProgramData% tree, restrict ACLs so
+        // local non-admin users cannot read/tamper with sensitive profile/log data.
+        // Custom --profile-dir paths are left as-is to avoid damaging caller-chosen ACLs.
+        super::security::try_harden_default_service_dir(&super::data_dir())?;
+        super::security::try_harden_default_service_dir(&super::profiles_dir())?;
+        super::security::try_harden_default_service_dir(&super::logs_dir())?;
+        super::security::try_harden_default_service_dir(&profile_dir)?;
+        Ok(())
+    })();
+    if let Err(e) = prep {
+        mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+        return fail(steps, notes, details, e);
+    }
+    mark_last(&mut steps, StepStatus::Ok, None);
 
-    let data_dir = super::data_dir();
-    let profile_dir = opts.profile_dir.clone().unwrap_or_else(super::profiles_dir);
-    std::fs::create_dir_all(&data_dir)?;
-    std::fs::create_dir_all(&profile_dir)?;
-    std::fs::create_dir_all(super::logs_dir())?;
-    // G14/B5: when using the default %ProgramData% tree, restrict ACLs so
-    // local non-admin users cannot read/tamper with sensitive profile/log data.
-    // Custom --profile-dir paths are left as-is to avoid damaging caller-chosen ACLs.
-    super::security::try_harden_default_service_dir(&super::data_dir())?;
-    super::security::try_harden_default_service_dir(&super::profiles_dir())?;
-    super::security::try_harden_default_service_dir(&super::logs_dir())?;
-    super::security::try_harden_default_service_dir(&profile_dir)?;
-
-    let mgr = ServiceManager::local_computer(
-        None::<&OsStr>,
-        ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
-    )
-    .map_err(super::map_scm_err)?;
-
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepRegisterService),
+        StepStatus::Running,
+    ));
     let launch_arguments = build_launch_arguments(opts);
-
     let info = ServiceInfo {
         name: OsString::from(super::SERVICE_NAME),
         display_name: OsString::from(super::SERVICE_DISPLAY),
@@ -112,60 +144,126 @@ pub fn install(opts: &Opts) -> anyhow::Result<()> {
         account_name: None, // LocalSystem
         account_password: None,
     };
-
-    let svc = mgr
-        .create_service(
-            &info,
-            ServiceAccess::CHANGE_CONFIG
-                | ServiceAccess::START
-                | ServiceAccess::QUERY_STATUS
-                | ServiceAccess::DELETE,
+    let svc_result = (|| -> anyhow::Result<windows_service::service::Service> {
+        let mgr = ServiceManager::local_computer(
+            None::<&OsStr>,
+            ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
         )
         .map_err(super::map_scm_err)?;
+        let svc = mgr
+            .create_service(
+                &info,
+                ServiceAccess::CHANGE_CONFIG
+                    | ServiceAccess::START
+                    | ServiceAccess::QUERY_STATUS
+                    | ServiceAccess::DELETE,
+            )
+            .map_err(super::map_scm_err)?;
+        let _ = svc.set_description(super::SERVICE_DISPLAY);
+        // Plain AutoStart, not delayed: Windows holds a delayed-auto-start
+        // service back ~1-2 minutes after boot to avoid competing with more
+        // critical services, but a DPI bypass should be intercepting before the
+        // user's other apps start making blocked connections, not after.
+        let _ = svc.update_failure_actions(ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(86_400)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(vec![
+                ServiceAction {
+                    action_type: ServiceActionType::Restart,
+                    delay: Duration::from_secs(5),
+                },
+                ServiceAction {
+                    action_type: ServiceActionType::Restart,
+                    delay: Duration::from_secs(30),
+                },
+                ServiceAction {
+                    action_type: ServiceActionType::None,
+                    delay: Duration::ZERO,
+                },
+            ]),
+        });
+        let _ = svc.set_failure_actions_on_non_crash_failures(true);
+        Ok(svc)
+    })();
+    let svc = match svc_result {
+        Ok(svc) => {
+            mark_last(&mut steps, StepStatus::Ok, None);
+            svc
+        }
+        Err(e) => {
+            mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+            return fail(steps, notes, details, e);
+        }
+    };
 
-    let _ = svc.set_description(super::SERVICE_DISPLAY);
-    // Plain AutoStart, not delayed: Windows holds a delayed-auto-start
-    // service back ~1-2 minutes after boot to avoid competing with more
-    // critical services, but a DPI bypass should be intercepting before the
-    // user's other apps start making blocked connections, not after.
-    let _ = svc.update_failure_actions(ServiceFailureActions {
-        reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(86_400)),
-        reboot_msg: None,
-        command: None,
-        actions: Some(vec![
-            ServiceAction {
-                action_type: ServiceActionType::Restart,
-                delay: Duration::from_secs(5),
-            },
-            ServiceAction {
-                action_type: ServiceActionType::Restart,
-                delay: Duration::from_secs(30),
-            },
-            ServiceAction {
-                action_type: ServiceActionType::None,
-                delay: Duration::ZERO,
-            },
-        ]),
-    });
-    let _ = svc.set_failure_actions_on_non_crash_failures(true);
-
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepStartService),
+        StepStatus::Running,
+    ));
     if let Err(e) = svc.start::<&OsStr>(&[]) {
         let start_err = super::map_scm_err(e);
         // B6: a failed start leaves a registered but broken service; roll it back.
-        if let Err(del_err) = svc.delete() {
-            return Err(anyhow::anyhow!(
+        let summary = match svc.delete() {
+            Ok(()) => format!("{start_err} (service registration rolled back)"),
+            Err(del_err) => format!(
                 "{start_err}; also failed to roll back service registration: {}",
                 super::map_scm_err(del_err)
-            ));
-        }
-        return Err(anyhow::anyhow!(
-            "{start_err} (service registration rolled back)"
-        ));
+            ),
+        };
+        mark_last(&mut steps, StepStatus::Failed, Some(start_err.to_string()));
+        return fail(steps, notes, details, anyhow::anyhow!(summary));
     }
+    mark_last(&mut steps, StepStatus::Ok, None);
 
-    println!("{}", crate::i18n::svc_created(super::SERVICE_NAME));
-    println!("{}", crate::i18n::install_verification());
-    Ok(())
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepWaitState),
+        StepStatus::Running,
+    ));
+    let poll = super::authority::poll_scm_state(
+        super::authority::ScmTarget::Running,
+        Duration::from_secs(15),
+    );
+    if poll.matched {
+        let state_text = poll
+            .state
+            .as_ref()
+            .map(|s| s.label())
+            .unwrap_or_else(|e| e.clone());
+        mark_last(&mut steps, StepStatus::Ok, Some(state_text));
+        notes.push(ui_i18n::action_install_verification());
+        ActionReport {
+            action: title,
+            outcome: ActionOutcome::Success,
+            summary: ui_i18n::t(UiMsg::ActionInstallSuccess).to_string(),
+            steps,
+            details,
+            notes,
+        }
+    } else {
+        let state_text = match &poll.state {
+            Ok(state) => state.label(),
+            Err(e) => e.clone(),
+        };
+        mark_last(&mut steps, StepStatus::Failed, Some(state_text.clone()));
+        fail(
+            steps,
+            notes,
+            details,
+            anyhow::anyhow!(ui_i18n::action_scm_summary(&state_text)),
+        )
+    }
+}
+
+fn mark_last(
+    steps: &mut [bosphorus_ui::components::Step],
+    status: bosphorus_ui::components::StepStatus,
+    detail: Option<String>,
+) {
+    if let Some(step) = steps.last_mut() {
+        step.status = status;
+        step.detail = detail;
+    }
 }
 
 /// The `service run` argv the SCM launches the service with. Kept separate

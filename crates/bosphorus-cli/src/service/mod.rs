@@ -1,7 +1,9 @@
-//! `bosphorus service <install|uninstall|run|status>` — Windows Service host.
+//! `bosphorus service <install|uninstall|run|status|start|stop|restart>` — Windows Service host.
 
 use std::path::PathBuf;
 
+pub(crate) mod actions;
+pub(crate) mod authority;
 pub(crate) mod install;
 mod runner;
 pub(crate) mod security;
@@ -46,8 +48,13 @@ pub fn is_installed() -> bool {
 /// `args` is `std::env::args().skip(1)` — so `args[0] == "service"`.
 pub fn dispatch(args: &[String]) -> anyhow::Result<()> {
     match args.get(1).map(String::as_str) {
-        Some("install") => install::run(args),
-        Some("uninstall") => uninstall::run(args),
+        Some("install") | Some("uninstall") | Some("start") | Some("stop") | Some("restart") => {
+            if let Some(pipe) = actions::result_pipe_from_args(args) {
+                actions::run_child(args, pipe)
+            } else {
+                actions::run_command(args)
+            }
+        }
         Some("run") => runner::run(),
         Some("status") => status::run(args),
         other => {

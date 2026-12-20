@@ -236,6 +236,47 @@ pub enum Msg {
     ActionOutcomeSuccess,
     ActionOutcomeWarning,
     ActionOutcomeFailed,
+    ActionInstallTitle,
+    ActionUninstallTitle,
+    ActionStartTitle,
+    ActionStopTitle,
+    ActionRestartTitle,
+    ActionAlreadyRunning,
+    ActionAlreadyStopped,
+    ActionServiceNotInstalled,
+    ActionInstallSuccess,
+    ActionUninstallSuccess,
+    ActionStartSuccess,
+    ActionStopSuccess,
+    ActionRestartSuccess,
+    ActionElevationCancelled,
+    ActionStepCheckOptions,
+    ActionStepPrepareFiles,
+    ActionStepOpenScm,
+    ActionStepRegisterService,
+    ActionStepStartService,
+    ActionStepStopService,
+    ActionStepRestartService,
+    ActionStepRemoveService,
+    ActionStepPurgeData,
+    ActionStepWaitState,
+    ActionStepVerifyScm,
+    ActionStepVerifyIpc,
+    ActionStepHelper,
+    ActionDetailScmState,
+    ActionDetailIpcCheck,
+    ActionDetailHelperPid,
+    ActionDetailHelperReport,
+    ActionHelperReportReceived,
+    ActionHelperReportMissing,
+    ActionHelperReportRejected,
+    ActionNoteScmMismatch,
+    ActionNoteIpcMismatch,
+    ActionNoteReportMissing,
+    ActionNoteReportInvalid,
+    ActionNoteHelperTimeout,
+    ActionNoteHelperExited,
+    ActionDiscoveryWarning,
 }
 
 pub fn text(lang: Lang, msg: Msg) -> &'static str {
@@ -556,6 +597,110 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, ActionOutcomeWarning) => "Uyarı",
         (En, ActionOutcomeFailed) => "Failed",
         (Tr, ActionOutcomeFailed) => "Başarısız",
+        (En, ActionInstallTitle) => "Install service",
+        (Tr, ActionInstallTitle) => "Hizmeti kur",
+        (En, ActionUninstallTitle) => "Uninstall service",
+        (Tr, ActionUninstallTitle) => "Hizmeti kaldır",
+        (En, ActionStartTitle) => "Start service",
+        (Tr, ActionStartTitle) => "Hizmeti başlat",
+        (En, ActionStopTitle) => "Stop service",
+        (Tr, ActionStopTitle) => "Hizmeti durdur",
+        (En, ActionRestartTitle) => "Restart service",
+        (Tr, ActionRestartTitle) => "Hizmeti yeniden başlat",
+        (En, ActionAlreadyRunning) => "Service is already running.",
+        (Tr, ActionAlreadyRunning) => "Hizmet zaten çalışıyor.",
+        (En, ActionAlreadyStopped) => "Service is already stopped.",
+        (Tr, ActionAlreadyStopped) => "Hizmet zaten durdurulmuş.",
+        (En, ActionServiceNotInstalled) => "Service is not installed.",
+        (Tr, ActionServiceNotInstalled) => "Hizmet kurulu değil.",
+        (En, ActionInstallSuccess) => "Service installed and running.",
+        (Tr, ActionInstallSuccess) => "Hizmet kuruldu ve çalışıyor.",
+        (En, ActionUninstallSuccess) => "Service stopped and removed.",
+        (Tr, ActionUninstallSuccess) => "Hizmet durduruldu ve kaldırıldı.",
+        (En, ActionStartSuccess) => "Service started.",
+        (Tr, ActionStartSuccess) => "Hizmet başlatıldı.",
+        (En, ActionStopSuccess) => "Service stopped.",
+        (Tr, ActionStopSuccess) => "Hizmet durduruldu.",
+        (En, ActionRestartSuccess) => "Service restarted.",
+        (Tr, ActionRestartSuccess) => "Hizmet yeniden başlatıldı.",
+        (En, ActionElevationCancelled) => {
+            "Administrator permission was not granted; action cancelled."
+        }
+        (Tr, ActionElevationCancelled) => "Yönetici izni verilmedi; işlem iptal edildi.",
+        (En, ActionStepCheckOptions) => "Validate options and WinDivert driver",
+        (Tr, ActionStepCheckOptions) => "Seçenekleri ve WinDivert sürücüsünü doğrula",
+        (En, ActionStepPrepareFiles) => "Prepare install files",
+        (Tr, ActionStepPrepareFiles) => "Kurulum dosyalarını hazırla",
+        (En, ActionStepOpenScm) => "Open service control manager",
+        (Tr, ActionStepOpenScm) => "Hizmet denetim yöneticisini aç",
+        (En, ActionStepRegisterService) => "Register service",
+        (Tr, ActionStepRegisterService) => "Hizmeti kaydet",
+        (En, ActionStepStartService) => "Start service",
+        (Tr, ActionStepStartService) => "Hizmeti başlat",
+        (En, ActionStepStopService) => "Stop service",
+        (Tr, ActionStepStopService) => "Hizmeti durdur",
+        (En, ActionStepRestartService) => "Restart service",
+        (Tr, ActionStepRestartService) => "Hizmeti yeniden başlat",
+        (En, ActionStepRemoveService) => "Remove service registration",
+        (Tr, ActionStepRemoveService) => "Hizmet kaydını kaldır",
+        (En, ActionStepPurgeData) => "Purge service data",
+        (Tr, ActionStepPurgeData) => "Hizmet verilerini sil",
+        (En, ActionStepWaitState) => "Wait for service state",
+        (Tr, ActionStepWaitState) => "Hizmet durumunu bekle",
+        (En, ActionStepVerifyScm) => "Verify authoritative SCM state",
+        (Tr, ActionStepVerifyScm) => "Yetkili SCM durumunu doğrula",
+        (En, ActionStepVerifyIpc) => "Check service IPC",
+        (Tr, ActionStepVerifyIpc) => "Hizmet IPC'sini denetle",
+        (En, ActionStepHelper) => "Run elevated helper",
+        (Tr, ActionStepHelper) => "Yönetici yardımcısını çalıştır",
+        (En, ActionDetailScmState) => "SCM state",
+        (Tr, ActionDetailScmState) => "SCM durumu",
+        (En, ActionDetailIpcCheck) => "IPC check",
+        (Tr, ActionDetailIpcCheck) => "IPC denetimi",
+        (En, ActionDetailHelperPid) => "Elevated helper PID",
+        (Tr, ActionDetailHelperPid) => "Yönetici yardımcı PID",
+        (En, ActionDetailHelperReport) => "Helper report",
+        (Tr, ActionDetailHelperReport) => "Yardımcı raporu",
+        (En, ActionHelperReportReceived) => "received",
+        (Tr, ActionHelperReportReceived) => "alındı",
+        (En, ActionHelperReportMissing) => "not received",
+        (Tr, ActionHelperReportMissing) => "alınmadı",
+        (En, ActionHelperReportRejected) => "rejected",
+        (Tr, ActionHelperReportRejected) => "reddedildi",
+        (En, ActionNoteScmMismatch) => "Report and authoritative SCM state disagree.",
+        (Tr, ActionNoteScmMismatch) => "Rapor ile yetkili SCM durumu uyuşmuyor.",
+        (En, ActionNoteIpcMismatch) => {
+            "Service IPC is readable and disagrees with the expected state."
+        }
+        (Tr, ActionNoteIpcMismatch) => {
+            "Hizmet IPC'si okunabiliyor ve beklenen durumla uyuşmuyor."
+        }
+        (En, ActionNoteReportMissing) => {
+            "Elevated helper did not return a report; SCM state was used instead."
+        }
+        (Tr, ActionNoteReportMissing) => {
+            "Yönetici yardımcısı rapor döndürmedi; bunun yerine SCM durumu kullanıldı."
+        }
+        (En, ActionNoteReportInvalid) => {
+            "Elevated helper report was rejected; SCM state was used instead."
+        }
+        (Tr, ActionNoteReportInvalid) => {
+            "Yönetici yardımcısı raporu reddedildi; bunun yerine SCM durumu kullanıldı."
+        }
+        (En, ActionNoteHelperTimeout) => {
+            "Timed out waiting for the elevated helper; SCM state was used instead."
+        }
+        (Tr, ActionNoteHelperTimeout) => {
+            "Yönetici yardımcısı beklenirken zaman aşımına uğradı; bunun yerine SCM durumu kullanıldı."
+        }
+        (En, ActionNoteHelperExited) => {
+            "Elevated helper exited without a report; SCM state was used instead."
+        }
+        (Tr, ActionNoteHelperExited) => {
+            "Yönetici yardımcısı rapor olmadan çıktı; bunun yerine SCM durumu kullanıldı."
+        }
+        (En, ActionDiscoveryWarning) => "Bosphorus runs fully automatically. You may see connection problems on some sites for a while — this is normal: it is searching for the best method for your network. Please give it some time.",
+        (Tr, ActionDiscoveryWarning) => "Bosphorus tamamen otomatiktir. Bazı sitelerde erişim problemi yaşayabilirsiniz — bu tamamen normal, sizin için en iyi yöntemi aramaktadır, biraz zaman verin.",
     }
 }
 
@@ -1167,6 +1312,84 @@ pub fn action_terminal_too_small_detail(width: u16, height: u16) -> String {
     }
 }
 
+pub fn action_scm_pending(raw: &str) -> String {
+    let raw = sanitize_line(raw);
+    match get() {
+        Lang::En => format!("transitioning ({raw})"),
+        Lang::Tr => format!("geçişte ({raw})"),
+    }
+}
+
+pub fn action_scm_summary(state_label: &str) -> String {
+    let state_label = sanitize_line(state_label);
+    match get() {
+        Lang::En => format!("Authoritative SCM state: {state_label}"),
+        Lang::Tr => format!("Yetkili SCM durumu: {state_label}"),
+    }
+}
+
+pub fn action_purged(path: &str) -> String {
+    let path = sanitize_line(path);
+    match get() {
+        Lang::En => format!("Service data purged: {path}"),
+        Lang::Tr => format!("Hizmet verileri silindi: {path}"),
+    }
+}
+
+pub fn action_rejected_clients(count: u32) -> String {
+    match get() {
+        Lang::En => format!("Rejected {count} connection(s) from an unexpected process."),
+        Lang::Tr => format!("Beklenmeyen işlemden {count} bağlantı reddedildi."),
+    }
+}
+
+pub fn action_protected_path_error(path: &str) -> String {
+    let path = sanitize_line(path);
+    match get() {
+        Lang::En => format!(
+            "Refusing to launch the elevated helper from a user-writable path: {path}. Reinstall the service under Program Files first."
+        ),
+        Lang::Tr => format!(
+            "Yönetici yardımcısı kullanıcı tarafından yazılabilir bir yoldan başlatılamaz: {path}. Önce hizmeti Program Files altına yeniden kurun."
+        ),
+    }
+}
+
+pub fn action_helper_timed_out() -> String {
+    match get() {
+        Lang::En => "Timed out waiting for the elevated helper.".to_string(),
+        Lang::Tr => "Yönetici yardımcısı beklenirken zaman aşımına uğradı.".to_string(),
+    }
+}
+
+pub fn action_helper_launch_failed(detail: &str) -> String {
+    let detail = sanitize_line(detail);
+    match get() {
+        Lang::En => format!("Could not launch the elevated helper: {detail}"),
+        Lang::Tr => format!("Yönetici yardımcısı başlatılamadı: {detail}"),
+    }
+}
+
+pub fn action_install_verification() -> String {
+    let intro = match get() {
+        Lang::En => "\nIMPORTANT — the driver can be blocked at boot with no visible error.\nRun these now to confirm the service actually started:",
+        Lang::Tr => "\nÖNEMLİ — sürücü boot'ta görünür hata vermeden engellenebilir.\nGerçekten başladığını doğrulamak için şimdi şunları çalıştırın:",
+    };
+    format!(
+        "{intro}\n\
+         \n\
+         Get-Service Bosphorus                     # Status = Running olmalı\n\
+         Get-Service WinDivert ; sc.exe query WinDivert\n\
+         Get-WinEvent -LogName Application -MaxEvents 30 |\n\
+         \x20\x20Where-Object ProviderName -eq 'Bosphorus' | Format-List TimeCreated,LevelDisplayName,Message\n\
+         Get-WinEvent -LogName 'Microsoft-Windows-CodeIntegrity/Operational' -MaxEvents 20 |\n\
+         \x20\x20Where-Object Message -match 'WinDivert'\n\
+         Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard |\n\
+         \x20\x20Select-Object -ExpandProperty SecurityServicesRunning       # '2' -> HVCI aktif\n\
+         Get-ChildItem \"$env:ProgramData\\Bosphorus\\profiles\\*.json\" | Select-Object Name,LastWriteTime\n"
+    )
+}
+
 pub fn age_label(unix: u64, now: u64) -> String {
     if unix == 0 {
         return match get() {
@@ -1369,6 +1592,47 @@ mod tests {
             Msg::ActionOutcomeSuccess,
             Msg::ActionOutcomeWarning,
             Msg::ActionOutcomeFailed,
+            Msg::ActionInstallTitle,
+            Msg::ActionUninstallTitle,
+            Msg::ActionStartTitle,
+            Msg::ActionStopTitle,
+            Msg::ActionRestartTitle,
+            Msg::ActionAlreadyRunning,
+            Msg::ActionAlreadyStopped,
+            Msg::ActionServiceNotInstalled,
+            Msg::ActionInstallSuccess,
+            Msg::ActionUninstallSuccess,
+            Msg::ActionStartSuccess,
+            Msg::ActionStopSuccess,
+            Msg::ActionRestartSuccess,
+            Msg::ActionElevationCancelled,
+            Msg::ActionStepCheckOptions,
+            Msg::ActionStepPrepareFiles,
+            Msg::ActionStepOpenScm,
+            Msg::ActionStepRegisterService,
+            Msg::ActionStepStartService,
+            Msg::ActionStepStopService,
+            Msg::ActionStepRestartService,
+            Msg::ActionStepRemoveService,
+            Msg::ActionStepPurgeData,
+            Msg::ActionStepWaitState,
+            Msg::ActionStepVerifyScm,
+            Msg::ActionStepVerifyIpc,
+            Msg::ActionStepHelper,
+            Msg::ActionDetailScmState,
+            Msg::ActionDetailIpcCheck,
+            Msg::ActionDetailHelperPid,
+            Msg::ActionDetailHelperReport,
+            Msg::ActionHelperReportReceived,
+            Msg::ActionHelperReportMissing,
+            Msg::ActionHelperReportRejected,
+            Msg::ActionNoteScmMismatch,
+            Msg::ActionNoteIpcMismatch,
+            Msg::ActionNoteReportMissing,
+            Msg::ActionNoteReportInvalid,
+            Msg::ActionNoteHelperTimeout,
+            Msg::ActionNoteHelperExited,
+            Msg::ActionDiscoveryWarning,
         ];
         for msg in all {
             assert!(!text(Lang::En, msg).is_empty(), "{msg:?} En empty");

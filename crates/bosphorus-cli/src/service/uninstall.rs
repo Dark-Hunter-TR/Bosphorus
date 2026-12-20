@@ -7,32 +7,62 @@ use std::time::{Duration, Instant};
 use windows_service::service::{ServiceAccess, ServiceState};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
-pub fn run(args: &[String]) -> anyhow::Result<()> {
-    crate::i18n::set(crate::resolve_lang(args));
-    let res = do_uninstall(args.iter().any(|a| a == "--purge"));
+pub fn execute(purge: bool) -> bosphorus_ui::action_report::ActionReport {
+    use bosphorus_ui::action_report::{ActionOutcome, ActionReport};
+    use bosphorus_ui::components::{Step, StepStatus};
+    use bosphorus_ui::i18n::{self as ui_i18n, Msg as UiMsg};
 
-    // Elevated re-spawn from the interactive launcher: its console is hidden,
-    // so also surface the outcome in a MessageBox.
-    if args
-        .iter()
-        .any(|a| a == crate::launcher::FROM_LAUNCHER_FLAG)
-    {
-        crate::launcher::show_uninstall_result(&res);
-    }
-    res
-}
+    let title = ui_i18n::t(UiMsg::ActionUninstallTitle).to_string();
+    let mut steps: Vec<Step> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let details: Vec<(String, String)> = Vec::new();
+    let fail = |steps: Vec<Step>,
+                notes: Vec<String>,
+                details: Vec<(String, String)>,
+                err: anyhow::Error| ActionReport {
+        action: title.clone(),
+        outcome: ActionOutcome::Failed,
+        summary: err.to_string(),
+        steps,
+        details,
+        notes,
+    };
 
-fn do_uninstall(purge: bool) -> anyhow::Result<()> {
-    let mgr = ServiceManager::local_computer(None::<&OsStr>, ServiceManagerAccess::CONNECT)
-        .map_err(super::map_scm_err)?;
-    let svc = mgr
-        .open_service(
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepOpenScm),
+        StepStatus::Running,
+    ));
+    let open = (|| -> anyhow::Result<windows_service::service::Service> {
+        let mgr = ServiceManager::local_computer(None::<&OsStr>, ServiceManagerAccess::CONNECT)
+            .map_err(super::map_scm_err)?;
+        mgr.open_service(
             super::SERVICE_NAME,
             ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE,
         )
-        .map_err(super::map_scm_err)?;
+        .map_err(|e| {
+            if super::authority::is_service_missing_error(&e) {
+                anyhow::anyhow!(ui_i18n::t(UiMsg::ActionServiceNotInstalled))
+            } else {
+                super::map_scm_err(e)
+            }
+        })
+    })();
+    let svc = match open {
+        Ok(svc) => {
+            mark_last(&mut steps, StepStatus::Ok, None);
+            svc
+        }
+        Err(e) => {
+            mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+            return fail(steps, notes, details, e);
+        }
+    };
 
-    // Best-effort stop, then wait up to ~15s for it to actually stop.
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepStopService),
+        StepStatus::Running,
+    ));
+    let mut already_stopped = false;
     if svc
         .query_status()
         .map(|s| s.current_state)
@@ -52,18 +82,65 @@ fn do_uninstall(purge: bool) -> anyhow::Result<()> {
             }
             std::thread::sleep(Duration::from_millis(300));
         }
+    } else {
+        already_stopped = true;
     }
+    mark_last(
+        &mut steps,
+        StepStatus::Ok,
+        already_stopped.then(|| ui_i18n::t(UiMsg::ActionAlreadyStopped).to_string()),
+    );
 
-    svc.delete().map_err(super::map_scm_err)?;
-    println!("{}", crate::i18n::svc_deleted(super::SERVICE_NAME));
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepRemoveService),
+        StepStatus::Running,
+    ));
+    if let Err(e) = svc.delete() {
+        let mapped = super::map_scm_err(e);
+        mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
+        return fail(steps, notes, details, mapped);
+    }
+    mark_last(&mut steps, StepStatus::Ok, None);
 
     if purge {
-        purge_data_dir()?;
+        steps.push(Step::new(
+            ui_i18n::t(UiMsg::ActionStepPurgeData),
+            StepStatus::Running,
+        ));
+        match purge_data_dir() {
+            Ok(path) => {
+                mark_last(&mut steps, StepStatus::Ok, Some(path.clone()));
+                notes.push(ui_i18n::action_purged(&path));
+            }
+            Err(e) => {
+                mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+                return fail(steps, notes, details, e);
+            }
+        }
     }
-    Ok(())
+
+    ActionReport {
+        action: title,
+        outcome: ActionOutcome::Success,
+        summary: ui_i18n::t(UiMsg::ActionUninstallSuccess).to_string(),
+        steps,
+        details,
+        notes,
+    }
 }
 
-fn purge_data_dir() -> anyhow::Result<()> {
+fn mark_last(
+    steps: &mut [bosphorus_ui::components::Step],
+    status: bosphorus_ui::components::StepStatus,
+    detail: Option<String>,
+) {
+    if let Some(step) = steps.last_mut() {
+        step.status = status;
+        step.detail = detail;
+    }
+}
+
+fn purge_data_dir() -> anyhow::Result<String> {
     let dir = super::data_dir();
     ensure_safe_purge_target(&dir)?;
     match std::fs::remove_dir_all(&dir) {
@@ -71,8 +148,7 @@ fn purge_data_dir() -> anyhow::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(anyhow::anyhow!("failed to purge {}: {e}", dir.display())),
     }
-    println!("purged {}", dir.display());
-    Ok(())
+    Ok(dir.display().to_string())
 }
 
 fn ensure_safe_purge_target(dir: &Path) -> anyhow::Result<()> {
