@@ -64,6 +64,7 @@ dependencies = [
  "crossterm",
  "ctrlc",
  "ratatui",
+ "serde",
  "serde_json",
  "tracing",
  "tracing-appender",

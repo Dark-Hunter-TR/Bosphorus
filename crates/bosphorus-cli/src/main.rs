@@ -32,6 +32,7 @@ mod netkey;
 mod netwatch;
 mod observe;
 mod passthru;
+mod result_channel;
 mod runtime_ui;
 mod selftest;
 mod selftest_m7;
