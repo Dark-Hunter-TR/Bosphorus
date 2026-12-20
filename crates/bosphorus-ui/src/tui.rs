@@ -2238,7 +2238,10 @@ mod tests {
         assert_eq!(
             tr_empty.lines().collect::<Vec<_>>(),
             snapshot![
-                format!("BOSPHORUS çekirdek {}  [bağlanıyor]", bosphorus_core::VERSION),
+                format!(
+                    "BOSPHORUS çekirdek {}  [bağlanıyor]",
+                    bosphorus_core::VERSION
+                ),
                 sep,
                 "",
                 "İSS profili bulunamadı. Henüz alan adı öğrenilmedi.",
@@ -2317,7 +2320,10 @@ mod tests {
         assert_eq!(
             en.lines().collect::<Vec<_>>(),
             snapshot![
-                format!("BOSPHORUS core {}  [saved profiles]", bosphorus_core::VERSION),
+                format!(
+                    "BOSPHORUS core {}  [saved profiles]",
+                    bosphorus_core::VERSION
+                ),
                 sep,
                 "NOTICE: No live engine found. Showing saved profiles from accessible stores.",
                 "",
