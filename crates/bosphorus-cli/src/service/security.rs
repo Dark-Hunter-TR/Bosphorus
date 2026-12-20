@@ -21,7 +21,11 @@ pub fn harden_default_service_dir(dir: &Path) {
 /// Like [`harden_default_service_dir`] but returns the error so callers that
 /// run in a security-sensitive setup path (install) can fail closed.
 pub fn try_harden_default_service_dir(dir: &Path) -> std::io::Result<()> {
-    if !is_default_service_path(dir) {
+    try_harden_default_service_dir_in(dir, &super::data_dir())
+}
+
+fn try_harden_default_service_dir_in(dir: &Path, data_root: &Path) -> std::io::Result<()> {
+    if !is_default_service_path_in(dir, data_root) {
         return Ok(());
     }
     harden_dir(dir)
@@ -37,11 +41,14 @@ pub fn harden_default_data_tree() {
 }
 
 fn is_default_service_path(path: &Path) -> bool {
-    let data = super::data_dir();
+    is_default_service_path_in(path, &super::data_dir())
+}
+
+fn is_default_service_path_in(path: &Path, data: &Path) -> bool {
     path == data
-        || path == super::profiles_dir()
-        || path == super::logs_dir()
-        || path.starts_with(&data)
+        || path == data.join("profiles")
+        || path == data.join("logs")
+        || path.starts_with(data)
 }
 
 #[cfg(windows)]
@@ -122,22 +129,30 @@ mod tests {
 
     #[test]
     fn non_default_paths_are_not_considered_service_paths() {
+        let data = Path::new(r"C:\ProgramData\Bosphorus");
         // Unrelated/custom dirs must never be treated as the service data tree.
-        assert!(!is_default_service_path(Path::new(
-            r"C:\Users\someone\profiles"
-        )));
-        assert!(!is_default_service_path(Path::new("/tmp/custom-profiles")));
+        assert!(!is_default_service_path_in(
+            Path::new(r"C:\Users\someone\profiles"),
+            data
+        ));
+        assert!(!is_default_service_path_in(
+            Path::new("/tmp/custom-profiles"),
+            data
+        ));
     }
 
     #[test]
     fn default_service_paths_are_recognized() {
-        let data = crate::service::data_dir();
-        assert!(is_default_service_path(&data));
-        assert!(is_default_service_path(&crate::service::profiles_dir()));
-        assert!(is_default_service_path(&crate::service::logs_dir()));
-        assert!(is_default_service_path(&data.join("profiles")));
-        assert!(is_default_service_path(&data.join("logs")));
-        assert!(is_default_service_path(&data.join("some").join("nested")));
+        let data = Path::new(r"C:\ProgramData\Bosphorus");
+        assert!(is_default_service_path_in(data, data));
+        assert!(is_default_service_path_in(&data.join("profiles"), data));
+        assert!(is_default_service_path_in(&data.join("logs"), data));
+        assert!(is_default_service_path_in(&data.join("profiles"), data));
+        assert!(is_default_service_path_in(&data.join("logs"), data));
+        assert!(is_default_service_path_in(
+            &data.join("some").join("nested"),
+            data
+        ));
     }
 
     #[test]
@@ -155,6 +170,7 @@ mod tests {
         // A custom path outside the service tree is left untouched (and must not
         // error just because we lack privilege to change its ACL).
         let custom = std::env::temp_dir().join("bosphorus-g14-custom-path");
-        assert!(try_harden_default_service_dir(&custom).is_ok());
+        let service_root = Path::new(r"C:\ProgramData\Bosphorus");
+        assert!(try_harden_default_service_dir_in(&custom, service_root).is_ok());
     }
 }

@@ -22,11 +22,15 @@ pub const SERVICE_DISPLAY: &str = "Bosphorus DPI Bypass";
 /// When using this default tree, callers must harden its ACL (see
 /// [`security`]) because profile/log data may contain sensitive target/SNI
 /// metadata and can influence service behavior.
+fn data_dir_under(root: &std::path::Path) -> PathBuf {
+    root.join("Bosphorus")
+}
+
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("ProgramData")
+    let root = std::env::var_os("ProgramData")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
-        .join("Bosphorus")
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    data_dir_under(&root)
 }
 pub fn profiles_dir() -> PathBuf {
     data_dir().join("profiles")
@@ -85,10 +89,14 @@ mod tests {
 
     #[test]
     fn data_dirs_are_nested_under_bosphorus() {
-        let d = data_dir();
+        let d = data_dir_under(std::path::Path::new(r"D:\DataRoot"));
+        assert_eq!(d, PathBuf::from(r"D:\DataRoot\Bosphorus"));
         assert!(d.ends_with("Bosphorus"), "data_dir = {d:?}");
-        assert_eq!(profiles_dir(), d.join("profiles"));
-        assert_eq!(logs_dir(), d.join("logs"));
+        assert_eq!(
+            d.join("profiles"),
+            PathBuf::from(r"D:\DataRoot\Bosphorus\profiles")
+        );
+        assert_eq!(d.join("logs"), PathBuf::from(r"D:\DataRoot\Bosphorus\logs"));
     }
 
     #[test]

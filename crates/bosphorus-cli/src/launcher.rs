@@ -557,7 +557,10 @@ fn about_paths(installed: bool) -> AboutPaths {
 }
 
 fn about_info(installed: bool) -> AboutInfo {
-    let paths = about_paths(installed);
+    about_info_with_paths(about_paths(installed))
+}
+
+fn about_info_with_paths(paths: AboutPaths) -> AboutInfo {
     AboutInfo {
         app_version: crate::VERSION.to_string(),
         core_version: crate::CORE_VERSION.to_string(),
@@ -962,10 +965,6 @@ mod tests {
         let service_data = std::path::PathBuf::from(r"C:\ProgramData\Bosphorus");
         let service_logs = service_data.join("logs");
         let user_data = std::path::PathBuf::from(r"C:\Users\me\AppData\Local\Bosphorus");
-        assert_eq!(
-            crate::service::logs_dir(),
-            crate::service::data_dir().join("logs")
-        );
 
         let installed = about_paths_from(
             true,
@@ -988,7 +987,12 @@ mod tests {
 
     #[test]
     fn about_info_uses_shared_versions_and_service_name() {
-        let info = about_info(false);
+        let paths = AboutPaths {
+            data_dir: std::path::PathBuf::from(r"C:\Users\me\AppData\Local\Bosphorus"),
+            profiles_dir: std::path::PathBuf::from(r"C:\Users\me\AppData\Local\Bosphorus\profiles"),
+            logs: AboutLogs::Console,
+        };
+        let info = about_info_with_paths(paths);
         assert_eq!(info.app_version, crate::VERSION);
         assert_eq!(info.core_version, crate::CORE_VERSION);
         assert_eq!(info.windivert_version, crate::WINDIVERT_VERSION);

@@ -361,15 +361,15 @@ mod tests {
     #[test]
     fn protected_paths_only_accept_protected_roots() {
         let roots = vec![
-            PathBuf::from(r"C:\Program Files"),
-            PathBuf::from(r"C:\Windows"),
+            PathBuf::from(r"C:\ProtectedRoot"),
+            PathBuf::from(r"C:\WindowsRoot"),
         ];
         assert!(is_protected_install_path_with_roots(
-            Path::new(r"C:\Program Files\Bosphorus\bosphorus.exe"),
+            Path::new(r"C:\ProtectedRoot\Bosphorus\bosphorus.exe"),
             &roots
         ));
         assert!(is_protected_install_path_with_roots(
-            Path::new(r"C:\Windows\System32\bosphorus.exe"),
+            Path::new(r"C:\WindowsRoot\System32\bosphorus.exe"),
             &roots
         ));
         assert!(!is_protected_install_path_with_roots(
@@ -377,11 +377,11 @@ mod tests {
             &roots
         ));
         assert!(!is_protected_install_path_with_roots(
-            Path::new(r"C:\Program FilesEvil\bosphorus.exe"),
+            Path::new(r"C:\ProtectedRootEvil\bosphorus.exe"),
             &roots
         ));
         assert!(!is_protected_install_path_with_roots(
-            Path::new(r"C:\Temp\..\Program Files\Bosphorus\bosphorus.exe"),
+            Path::new(r"C:\Temp\..\ProtectedRoot\Bosphorus\bosphorus.exe"),
             &roots
         ));
     }

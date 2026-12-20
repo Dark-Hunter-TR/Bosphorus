@@ -238,13 +238,13 @@ mod tests {
 
     #[test]
     fn driver_path_normalization_strips_nt_prefix_and_matches_case_insensitively() {
-        let expected = Path::new(r"C:\Program Files\Bosphorus\WinDivert64.sys");
+        let expected = Path::new(r"C:\ProtectedRoot\Bosphorus\WinDivert64.sys");
         assert_eq!(
-            normalize_driver_path(r"\??\C:\Program Files\Bosphorus\WinDivert64.sys"),
+            normalize_driver_path(r"\??\C:\ProtectedRoot\Bosphorus\WinDivert64.sys"),
             expected
         );
         assert!(super::super::install_path::paths_equal(
-            &normalize_driver_path(r"\??\c:\program files\bosphorus\windivert64.sys"),
+            &normalize_driver_path(r"\??\c:\protectedroot\bosphorus\windivert64.sys"),
             expected
         ));
         assert!(!super::super::install_path::paths_equal(
@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn classify_driver_path_flags_only_the_expected_protected_file() {
-        let expected = Path::new(r"C:\Program Files\Bosphorus\WinDivert64.sys");
+        let expected = Path::new(r"C:\ProtectedRoot\Bosphorus\WinDivert64.sys");
         assert!(matches!(
             classify_driver_path(Some(expected.to_path_buf()), expected),
             DriverPathCheck::Protected { .. }

@@ -65,8 +65,8 @@ pub fn program_files_root() -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
 }
 
-pub fn default_install_dir() -> anyhow::Result<PathBuf> {
-    Ok(program_files_root()?.join("Bosphorus"))
+pub fn default_install_dir_under(root: &Path) -> PathBuf {
+    root.join("Bosphorus")
 }
 
 pub fn is_reparse_metadata(meta: &std::fs::Metadata) -> bool {
@@ -349,7 +349,7 @@ mod tests {
         println!("program files root: {}", root.display());
         reject_reparse_path(&root).unwrap();
         verify_protected_acl(&root).unwrap();
-        let dir = default_install_dir().unwrap();
+        let dir = default_install_dir_under(&root);
         assert!(dir
             .to_string_lossy()
             .to_ascii_lowercase()

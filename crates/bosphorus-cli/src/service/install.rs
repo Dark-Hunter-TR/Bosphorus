@@ -883,6 +883,11 @@ fn service_info_from_existing(
 }
 
 fn resolve_install_dir(opts: &Opts) -> anyhow::Result<PathBuf> {
+    let root = super::install_path::program_files_root()?;
+    resolve_install_dir_with_root(opts, &root)
+}
+
+fn resolve_install_dir_with_root(opts: &Opts, root: &Path) -> anyhow::Result<PathBuf> {
     if let Some(dir) = &opts.install_dir {
         if dir.as_os_str().to_string_lossy().trim().is_empty() {
             anyhow::bail!("--install-dir cannot be empty");
@@ -893,8 +898,7 @@ fn resolve_install_dir(opts: &Opts) -> anyhow::Result<PathBuf> {
                 dir.display()
             );
         }
-        let root = super::install_path::program_files_root()?;
-        if !super::authority::is_protected_install_path_with_roots(dir, &[root]) {
+        if !super::authority::is_protected_install_path_with_roots(dir, &[root.to_path_buf()]) {
             anyhow::bail!(
                 "{}",
                 ui_i18n::install_path_not_protected_error(&dir.display().to_string())
@@ -902,7 +906,7 @@ fn resolve_install_dir(opts: &Opts) -> anyhow::Result<PathBuf> {
         }
         return Ok(dir.clone());
     }
-    super::install_path::default_install_dir()
+    Ok(super::install_path::default_install_dir_under(root))
 }
 
 fn prepare_service_data_dirs(opts: &Opts) -> anyhow::Result<()> {
@@ -1281,16 +1285,19 @@ mod tests {
     }
 
     #[test]
-    fn existing_service_at_protected_path_is_an_in_place_upgrade() {
-        let dest = PathBuf::from(r"C:\Program Files\Bosphorus\bosphorus.exe");
+    fn existing_service_at_same_path_is_an_in_place_upgrade() {
+        let dir = test_temp_dir("in-place");
+        let dest = dir.join("bosphorus.exe");
+        std::fs::write(&dest, b"bin").unwrap();
         assert!(super::super::install_path::paths_equal(
-            Path::new(r"c:\program files\bosphorus\BOSPHORUS.EXE"),
+            &dir.join("BOSPHORUS.EXE"),
             &dest
         ));
         assert!(!super::super::install_path::paths_equal(
-            Path::new(r"C:\dist\bosphorus.exe"),
+            &dir.join("old.exe"),
             &dest
         ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[derive(Default)]
@@ -1504,8 +1511,11 @@ mod tests {
     #[test]
     fn install_dir_outside_program_files_is_rejected() {
         let mut o = opts(Lang::En, false, None);
-        o.install_dir = Some(test_temp_dir("unprotected-install-dir"));
-        let err = resolve_install_dir(&o).unwrap_err().to_string();
+        o.install_dir = Some(PathBuf::from(r"C:\Users\alice\AppData\Local\Bosphorus"));
+        let root = Path::new(r"C:\Program Files");
+        let err = resolve_install_dir_with_root(&o, root)
+            .unwrap_err()
+            .to_string();
         assert!(
             err.contains("Program Files") || err.contains("protected"),
             "{err}"
@@ -1514,15 +1524,10 @@ mod tests {
 
     #[test]
     fn default_install_dir_is_program_files_bosphorus() {
-        let dir = super::super::install_path::default_install_dir().unwrap_or_else(|e| {
-            panic!("default install dir resolution failed: {e}");
-        });
+        let dir =
+            super::super::install_path::default_install_dir_under(Path::new(r"C:\Program Files"));
         let text = dir.to_string_lossy().to_ascii_lowercase();
-        assert!(text.ends_with(r"\bosphorus"), "{text}");
-        assert!(
-            text.contains("program files") || text.starts_with("c:\\program"),
-            "{text}"
-        );
+        assert_eq!(text, r"c:\program files\bosphorus");
     }
 
     #[test]
