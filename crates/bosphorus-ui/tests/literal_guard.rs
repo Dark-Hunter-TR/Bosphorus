@@ -15,6 +15,10 @@ const MIGRATED_SURFACES: &[(&str, &str)] = &[
         include_str!("../src/filter_check_screen.rs"),
     ),
     (
+        "bosphorus-ui/src/action_report.rs",
+        include_str!("../src/action_report.rs"),
+    ),
+    (
         "bosphorus-ui/src/launcher_menu.rs",
         include_str!("../src/launcher_menu.rs"),
     ),
@@ -25,7 +29,7 @@ const MIGRATED_SURFACES: &[(&str, &str)] = &[
 ];
 
 /// Non-prose technical constants allowed in migrated surface source files.
-const ALLOWED_TECHNICAL_LITERALS: &[&str] = &["d"];
+const ALLOWED_TECHNICAL_LITERALS: &[&str] = &["d", "OK", "WARN", "ERROR", "snake_case"];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Literal {

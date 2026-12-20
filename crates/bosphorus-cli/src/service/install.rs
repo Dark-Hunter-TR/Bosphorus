@@ -613,7 +613,10 @@ pub fn execute(opts: &Opts) -> ActionReport {
                 ) {
                     warning = true;
                 }
-                notes.push(ui_i18n::action_install_verification());
+                details.push((
+                    ui_i18n::t(UiMsg::ActionDetailVerification).to_string(),
+                    ui_i18n::action_install_verification(),
+                ));
                 return finish_install_report(title, steps, details, notes, warning);
             }
             Err(failure) => {
@@ -764,7 +767,10 @@ pub fn execute(opts: &Opts) -> ActionReport {
     if run_driver_path_check_step(&mut steps, &mut notes, &mut details, &expected_driver) {
         warning = true;
     }
-    notes.push(ui_i18n::action_install_verification());
+    details.push((
+        ui_i18n::t(UiMsg::ActionDetailVerification).to_string(),
+        ui_i18n::action_install_verification(),
+    ));
     finish_install_report(title, steps, details, notes, warning)
 }
 

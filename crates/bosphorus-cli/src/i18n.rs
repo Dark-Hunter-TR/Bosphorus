@@ -40,14 +40,14 @@ mod tests {
     fn catalogue_switches_with_the_global_lang() {
         let _guard = lock_lang();
         set(Lang::En);
-        assert!(t(Msg::DiscoveryWarning).starts_with("Bosphorus runs fully automatically"));
+        assert!(t(Msg::DiscoveryWarning).starts_with("Bosphorus runs automatically"));
         assert_eq!(
             engine_finished(1, 2, 3, 4),
             "engine finished: 1 packets, 2 KB, 3 dropped, 4 batched"
         );
 
         set(Lang::Tr);
-        assert!(t(Msg::DiscoveryWarning).starts_with("Bosphorus tamamen otomatiktir"));
+        assert!(t(Msg::DiscoveryWarning).starts_with("Bosphorus otomatik çalışır"));
         assert_eq!(
             engine_finished(1, 2, 3, 4),
             "motor bitti: 1 paket, 2 KB, 3 düşürüldü, 4 yığın"

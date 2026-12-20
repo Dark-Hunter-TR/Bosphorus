@@ -3,6 +3,8 @@
 //! `ActionReport` is display-only: callers must verify the real system state
 //! separately and must never use a report as proof that an action succeeded.
 //! Rich and plain renderers sanitize every externally supplied string.
+//! Details and notes are hidden by default and shown through the details key
+//! or `--verbose`.
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -11,13 +13,15 @@ use ratatui::widgets::{Block, Paragraph, Wrap};
 use ratatui::Frame;
 use serde::{Deserialize, Serialize};
 
-use crate::components::{Badge, Footer, Header, MessageBox, MessageKind, Step, Tone};
+use crate::components::{Badge, Footer, Header, LogExcerpt, MessageKind, Step, StepList, Tone};
 use crate::i18n::{self, Msg};
 use crate::theme::DARK;
 use crate::util::sanitize_line;
 
 const MIN_WIDTH: u16 = 60;
 const MIN_HEIGHT: u16 = 12;
+const DETAILS_KEY: &str = "d";
+const PLAIN_DETAIL_WIDTH: u16 = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -73,287 +77,248 @@ pub struct ActionReport {
 }
 
 impl ActionReport {
-    pub fn plain_lines(&self) -> Vec<String> {
-        let mut lines = vec![format!(
-            "[{}] {}",
-            self.outcome.tag(),
-            sanitize_line(&self.action)
-        )];
-        for line in self.summary.lines() {
-            if !line.trim().is_empty() {
-                lines.push(format!("  {}", sanitize_line(line)));
-            }
+    fn header(&self) -> Header {
+        Header {
+            title: i18n::t(Msg::BrandName).to_string(),
+            subtitle: i18n::t(Msg::ActionReportTitle).to_string(),
+            badge: Some(Badge::new(
+                i18n::uppercase(self.outcome.label()),
+                self.outcome.tone(),
+            )),
         }
-        for step in &self.steps {
-            let mut line = format!("  {} {}", step.status.mark(), sanitize_line(&step.label));
-            if let Some(detail) = &step.detail {
-                line.push_str(" - ");
-                line.push_str(&sanitize_line(detail));
-            }
-            lines.push(line);
+    }
+
+    fn step_list(&self) -> StepList {
+        StepList {
+            title: self.action.clone(),
+            steps: self.steps.clone(),
         }
+    }
+
+    fn footer(&self, show_details: bool) -> Footer {
+        let details_label = if show_details {
+            i18n::t(Msg::FooterBack)
+        } else {
+            i18n::t(Msg::FooterDetails)
+        };
+        Footer::new([
+            (DETAILS_KEY, details_label),
+            (i18n::t(Msg::KeyQEsc), i18n::t(Msg::ServiceFooterQuit)),
+        ])
+    }
+
+    pub fn summary_text(&self) -> String {
+        sanitize_line(&self.summary)
+    }
+
+    fn summary_style(&self) -> Style {
+        Style::default()
+            .fg(self.outcome.tone().color(&DARK))
+            .add_modifier(Modifier::BOLD)
+    }
+
+    fn detail_wrap_width(terminal_width: u16) -> usize {
+        let width = terminal_width.saturating_sub(2) as usize;
+        if width < 16 {
+            16
+        } else {
+            width
+        }
+    }
+
+    pub fn detail_lines(&self, terminal_width: u16) -> Vec<String> {
+        if self.details.is_empty() && self.notes.is_empty() {
+            return vec![i18n::t(Msg::DetailsNone).to_string()];
+        }
+        let width = Self::detail_wrap_width(terminal_width);
+        let mut lines = Vec::new();
         if !self.details.is_empty() {
-            lines.push(format!("{}:", i18n::t(Msg::ActionDetailsTitle)));
             for (label, value) in &self.details {
-                lines.push(format!(
-                    "  {}: {}",
-                    sanitize_line(label),
-                    sanitize_line(value)
-                ));
+                if value.contains('\n') {
+                    lines.extend(wrap_text(label, width));
+                    for value_line in value.lines() {
+                        if value_line.trim().is_empty() {
+                            lines.push(String::new());
+                        } else {
+                            let clean = sanitize_line(value_line);
+                            lines.extend(wrap_text(&clean, width));
+                        }
+                    }
+                } else {
+                    lines.extend(wrap_text(&i18n::action_detail_line(label, value), width));
+                }
+            }
+            if !self.notes.is_empty() {
+                lines.push(String::new());
             }
         }
         if !self.notes.is_empty() {
-            lines.push(format!("{}:", i18n::t(Msg::ActionNotesTitle)));
+            lines.push(i18n::t(Msg::ActionNotesTitle).to_string());
             for note in &self.notes {
                 for line in note.lines() {
-                    lines.push(format!("  {}", sanitize_line(line)));
+                    if line.trim().is_empty() {
+                        lines.push(String::new());
+                    } else {
+                        lines.extend(wrap_text(line, width));
+                    }
                 }
             }
+        }
+        while lines.last().is_some_and(|line| line.is_empty()) {
+            lines.pop();
         }
         lines
     }
 
-    fn body_text(&self) -> String {
-        let mut lines: Vec<String> = Vec::new();
-        for line in self.summary.lines() {
-            lines.push(line.to_string());
-        }
-        if !self.steps.is_empty() {
-            if !lines.is_empty() {
-                lines.push(String::new());
-            }
-            for step in &self.steps {
-                let mut line = format!("{} {}", step.status.mark(), step.label);
-                if let Some(detail) = &step.detail {
-                    line.push_str(" - ");
-                    line.push_str(detail);
-                }
-                lines.push(line);
-            }
-        }
-        if !self.details.is_empty() {
-            if !lines.is_empty() {
-                lines.push(String::new());
-            }
-            lines.push(format!("{}:", i18n::t(Msg::ActionDetailsTitle)));
-            for (label, value) in &self.details {
-                lines.push(format!("{label}: {value}"));
-            }
-        }
-        if !self.notes.is_empty() {
-            if !lines.is_empty() {
-                lines.push(String::new());
-            }
-            lines.push(format!("{}:", i18n::t(Msg::ActionNotesTitle)));
-            for note in &self.notes {
-                for line in note.lines() {
-                    lines.push(line.to_string());
-                }
-            }
-        }
-        lines.join("\n")
+    pub fn detail_visible_rows(terminal_height: u16) -> usize {
+        terminal_height.saturating_sub(5).max(1) as usize
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, ascii: bool) {
+    pub fn max_detail_scroll(&self, terminal_width: u16, terminal_height: u16) -> usize {
+        let lines = self.detail_lines(terminal_width).len();
+        let visible = Self::detail_visible_rows(terminal_height);
+        lines.saturating_sub(visible)
+    }
+
+    fn render_small(frame: &mut Frame, area: Rect) {
+        let msg = Text::from(vec![
+            Line::from(Span::styled(
+                i18n::t(Msg::BrandName),
+                Style::default()
+                    .fg(DARK.accent)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(i18n::t(Msg::TerminalTooSmall)),
+            Line::from(i18n::action_terminal_too_small_detail(
+                area.width,
+                area.height,
+            )),
+        ]);
+        frame.render_widget(
+            Paragraph::new(msg)
+                .style(Style::default().fg(DARK.text).bg(DARK.bg))
+                .wrap(Wrap { trim: true }),
+            area,
+        );
+    }
+
+    pub fn render_with_details(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        ascii: bool,
+        show_details: bool,
+        scroll: usize,
+    ) {
         if area.width == 0 || area.height == 0 {
             return;
         }
         frame.render_widget(Block::default().style(DARK.root_style()), area);
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-            let msg = Text::from(vec![
-                Line::from(Span::styled(
-                    "BOSPHORUS",
-                    Style::default()
-                        .fg(DARK.accent)
-                        .add_modifier(Modifier::BOLD),
-                )),
-                Line::from(i18n::t(Msg::TerminalTooSmall)),
-                Line::from(i18n::action_terminal_too_small_detail(
-                    area.width,
-                    area.height,
-                )),
-            ]);
-            frame.render_widget(
-                Paragraph::new(msg)
-                    .style(Style::default().fg(DARK.text).bg(DARK.bg))
-                    .wrap(Wrap { trim: true }),
-                area,
-            );
+            Self::render_small(frame, area);
             return;
         }
 
+        if show_details {
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(2),
+                    Constraint::Min(0),
+                    Constraint::Length(1),
+                ])
+                .split(area);
+            self.header().render(frame, chunks[0], &DARK);
+            let all_lines = self.detail_lines(area.width);
+            let visible = Self::detail_visible_rows(area.height);
+            let max_start = all_lines.len().saturating_sub(visible);
+            let start = scroll.min(max_start);
+            let shown: Vec<String> = all_lines.into_iter().skip(start).take(visible).collect();
+            LogExcerpt {
+                title: i18n::t(Msg::ActionDetailsTitle).to_string(),
+                lines: shown,
+            }
+            .render(frame, chunks[1], &DARK, ascii);
+            self.footer(true).render(frame, chunks[2], &DARK);
+            return;
+        }
+
+        let steps = self.step_list();
+        let panel_h = (steps.steps.len() as u16 + 2)
+            .min(area.height.saturating_sub(4))
+            .max(3);
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(2),
+                Constraint::Length(panel_h),
+                Constraint::Length(1),
                 Constraint::Min(0),
                 Constraint::Length(1),
             ])
             .split(area);
-
-        let badge = Badge::new(i18n::uppercase(self.outcome.label()), self.outcome.tone());
-        let header = Header {
-            title: "BOSPHORUS".to_string(),
-            subtitle: i18n::t(Msg::ActionReportTitle).to_string(),
-            badge: Some(badge),
-        };
-        header.render(frame, chunks[0], &DARK);
-
-        let report = MessageBox {
-            kind: self.outcome.message_kind(),
-            title: self.action.clone(),
-            body: self.body_text(),
-        };
-        report.render_modal(frame, chunks[1], &DARK, ascii);
-
-        Footer::new([(i18n::t(Msg::KeyQEsc), i18n::t(Msg::ServiceFooterQuit))])
-            .render(frame, chunks[2], &DARK);
+        self.header().render(frame, chunks[0], &DARK);
+        steps.render(frame, chunks[1], &DARK, ascii);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                self.summary_text(),
+                self.summary_style(),
+            ))),
+            chunks[2],
+        );
+        self.footer(false).render(frame, chunks[4], &DARK);
     }
+
+    pub fn render(&self, frame: &mut Frame, area: Rect, ascii: bool) {
+        self.render_with_details(frame, area, ascii, false, 0);
+    }
+
+    pub fn plain_lines_with_details(&self, show_details: bool) -> Vec<String> {
+        let mut lines = self.header().plain_lines();
+        lines.push(String::new());
+        lines.extend(self.step_list().plain_lines());
+        lines.push(String::new());
+        lines.push(self.summary_text());
+        if show_details {
+            let details = self.detail_lines(PLAIN_DETAIL_WIDTH);
+            if !details.is_empty() {
+                lines.push(String::new());
+                lines.extend(
+                    LogExcerpt {
+                        title: i18n::t(Msg::ActionDetailsTitle).to_string(),
+                        lines: details,
+                    }
+                    .plain_lines(),
+                );
+            }
+        }
+        lines
+    }
+
+    pub fn plain_lines(&self) -> Vec<String> {
+        self.plain_lines_with_details(false)
+    }
+}
+
+fn wrap_text(raw: &str, width: usize) -> Vec<String> {
+    let clean = sanitize_line(raw);
+    let width = width.max(1);
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut count = 0usize;
+    for ch in clean.chars() {
+        if count == width {
+            out.push(std::mem::take(&mut current));
+            count = 0;
+        }
+        current.push(ch);
+        count += 1;
+    }
+    if !current.is_empty() || out.is_empty() {
+        out.push(current);
+    }
+    out
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::components::StepStatus;
-    use crate::i18n::{with_test_lang, Lang};
-    use ratatui::backend::TestBackend;
-    use ratatui::Terminal;
-
-    fn sample_report() -> ActionReport {
-        ActionReport {
-            action: "Install service".into(),
-            outcome: ActionOutcome::Success,
-            summary: "Service installed and running.".into(),
-            steps: vec![
-                Step::new("Register service", StepStatus::Ok),
-                Step::new("Start service", StepStatus::Ok).with_detail("running"),
-            ],
-            details: vec![("SCM state".into(), "Running".into())],
-            notes: vec!["SCM state verified.".into()],
-        }
-    }
-
-    fn render_to_text(report: &ActionReport, ascii: bool) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(90, 26)).unwrap();
-        terminal
-            .draw(|f| {
-                let area = f.area();
-                report.render(f, area, ascii);
-            })
-            .unwrap();
-        let buf = terminal.backend().buffer();
-        let mut out = String::new();
-        for y in 0..buf.area.height {
-            for x in 0..buf.area.width {
-                if let Some(cell) = buf.cell((x, y)) {
-                    out.push_str(cell.symbol());
-                }
-            }
-            out.push('\n');
-        }
-        out
-    }
-
-    #[test]
-    fn plain_and_rich_reports_render_in_both_languages() {
-        let report = sample_report();
-        let en_plain = with_test_lang(Lang::En, || report.plain_lines());
-        assert_eq!(
-            en_plain,
-            vec![
-                "[OK] Install service",
-                "  Service installed and running.",
-                "  [OK] Register service",
-                "  [OK] Start service - running",
-                "Details:",
-                "  SCM state: Running",
-                "Notes:",
-                "  SCM state verified.",
-            ]
-        );
-        let en_rich = with_test_lang(Lang::En, || render_to_text(&report, true));
-        assert!(en_rich.contains("Action report"), "{en_rich}");
-        assert!(en_rich.contains("SUCCESS"), "{en_rich}");
-        assert!(en_rich.contains("[OK] Install service"), "{en_rich}");
-        assert!(en_rich.contains("SCM state: Running"), "{en_rich}");
-        assert!(en_rich.contains("q / Esc quit"), "{en_rich}");
-        assert!(en_rich.contains('+'), "ASCII border expected: {en_rich}");
-
-        let tr_plain = with_test_lang(Lang::Tr, || report.plain_lines());
-        assert_eq!(tr_plain[0], "[OK] Install service");
-        assert!(
-            tr_plain.contains(&"Ayrıntılar:".to_string()),
-            "{tr_plain:?}"
-        );
-        assert!(tr_plain.contains(&"Notlar:".to_string()), "{tr_plain:?}");
-        let tr_rich = with_test_lang(Lang::Tr, || render_to_text(&report, false));
-        assert!(tr_rich.contains("İşlem raporu"), "{tr_rich}");
-        assert!(tr_rich.contains("BAŞARILI"), "{tr_rich}");
-        assert!(tr_rich.contains("Ayrıntılar"), "{tr_rich}");
-        assert!(tr_rich.contains("Notlar"), "{tr_rich}");
-    }
-
-    #[test]
-    fn outcome_labels_and_wire_round_trip() {
-        let report = sample_report();
-        let json = serde_json::to_string(&report).unwrap();
-        let back: ActionReport = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, report);
-        assert_eq!(ActionOutcome::Success.tag(), "OK");
-        assert_eq!(ActionOutcome::Warning.tag(), "WARN");
-        assert_eq!(ActionOutcome::Failed.tag(), "ERROR");
-        let bad = json.replace("\"action\"", "\"unknown\":1,\"action\"");
-        assert!(serde_json::from_str::<ActionReport>(&bad).is_err());
-    }
-
-    #[test]
-    fn hostile_strings_are_sanitized_in_plain_and_rich_renderers() {
-        let hostile = "\x1b[31mEVIL\x1b[0m\x1b]0;title\x07\u{202e}\r\nNEXT";
-        let report = ActionReport {
-            action: format!("Action {hostile}"),
-            outcome: ActionOutcome::Failed,
-            summary: format!("summary {hostile}"),
-            steps: vec![Step::new(format!("step {hostile}"), StepStatus::Failed)
-                .with_detail(format!("detail {hostile}"))],
-            details: vec![(format!("label {hostile}"), format!("value {hostile}"))],
-            notes: vec![format!("note {hostile}")],
-        };
-        let plain = report.plain_lines().join("\n");
-        assert!(plain.contains("EVIL"));
-        assert!(!plain.contains('\x1b'));
-        assert!(!plain.contains('\x07'));
-        assert!(!plain.contains('\u{202e}'));
-        let rich = render_to_text(&report, true);
-        assert!(rich.contains("EVIL"), "{rich}");
-        assert!(!rich.contains('\x1b'));
-        assert!(!rich.contains('\x07'));
-        assert!(!rich.contains('\u{202e}'));
-    }
-
-    #[test]
-    fn small_terminal_fallback_is_localized() {
-        let report = sample_report();
-        let text = with_test_lang(Lang::Tr, || {
-            let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
-            terminal
-                .draw(|f| {
-                    let area = f.area();
-                    report.render(f, area, true);
-                })
-                .unwrap();
-            let buf = terminal.backend().buffer();
-            let mut out = String::new();
-            for y in 0..buf.area.height {
-                for x in 0..buf.area.width {
-                    if let Some(cell) = buf.cell((x, y)) {
-                        out.push_str(cell.symbol());
-                    }
-                }
-                out.push('\n');
-            }
-            out
-        });
-        assert!(text.contains("Terminal çok küçük."), "{text}");
-        assert!(text.contains("60x12"), "{text}");
-    }
-}
+mod tests;

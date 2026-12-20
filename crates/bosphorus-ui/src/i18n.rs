@@ -363,7 +363,8 @@ define_catalog_msgs! {
     FilterCheckUnexpectedlyAccepted,
     FilterCheckAllAccepted,
     FilterCheckSomeRejected,
-    FilterCheckFooterDetails,
+    FooterDetails,
+    ActionDetailVerification,
     FooterBack,
     FooterClose,
     KeyQEsc,
@@ -776,6 +777,8 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, ActionDetailInstallPath) => "Kurulum yolu",
         (En, ActionDetailDriverPath) => "WinDivert driver path",
         (Tr, ActionDetailDriverPath) => "WinDivert sürücü yolu",
+        (En, ActionDetailVerification) => "Verification commands",
+        (Tr, ActionDetailVerification) => "Doğrulama komutları",
         (En, ActionNoteMigrated) => "Existing service migrated to the protected install path.",
         (Tr, ActionNoteMigrated) => "Mevcut hizmet korumalı kurulum yoluna taşındı.",
         (En, ActionNoteUpgradedInPlace) => "Existing service updated in place.",
@@ -832,8 +835,12 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         }
         (En, ActionInstallSuccessWithWarnings) => "Service installed and running with warnings.",
         (Tr, ActionInstallSuccessWithWarnings) => "Hizmet uyarılarla kuruldu ve çalışıyor.",
-        (En, DiscoveryWarning) => "Bosphorus runs fully automatically. You may see connection problems on some sites for a while — this is normal: it is searching for the best method for your network. Please give it some time.",
-        (Tr, DiscoveryWarning) => "Bosphorus tamamen otomatiktir. Bazı sitelerde erişim problemi yaşayabilirsiniz — bu tamamen normal, sizin için en iyi yöntemi aramaktadır, biraz zaman verin.",
+        (En, DiscoveryWarning) => {
+            "Bosphorus runs automatically; some domains may not open on the first try — please wait a moment."
+        }
+        (Tr, DiscoveryWarning) => {
+            "Bosphorus otomatik çalışır; bazı alan adları ilk denemede açılmayabilir, biraz bekleyin."
+        }
 
         (En, FilterCompiledOk) => "filter compiled OK",
         (Tr, FilterCompiledOk) => "filtre derlendi: OK",
@@ -965,8 +972,8 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, FilterCheckAllAccepted) => "Tüm filtreler kabul edildi.",
         (En, FilterCheckSomeRejected) => "WinDivert rejected one or more filters.",
         (Tr, FilterCheckSomeRejected) => "WinDivert bir veya daha fazla filtreyi reddetti.",
-        (En, FilterCheckFooterDetails) => "details",
-        (Tr, FilterCheckFooterDetails) => "ayrıntılar",
+        (En, FooterDetails) => "details",
+        (Tr, FooterDetails) => "ayrıntılar",
         (En, FooterBack) => "back",
         (Tr, FooterBack) => "geri",
         (En, FooterClose) => "close",
@@ -1062,6 +1069,10 @@ pub fn launcher_data_folder_line(dir: &str) -> String {
 
 pub fn detail_line(detail: &str) -> String {
     format!("{}: {}", t(Msg::DetailPrefix), sanitize_line(detail))
+}
+
+pub fn action_detail_line(label: &str, value: &str) -> String {
+    format!("{}: {}", sanitize_line(label), sanitize_line(value))
 }
 
 pub fn version_line(app_version: &str, core_version: &str) -> String {
@@ -1812,23 +1823,30 @@ pub fn action_helper_launch_failed(detail: &str) -> String {
 }
 
 pub fn action_install_verification() -> String {
-    let intro = match get() {
-        Lang::En => "\nIMPORTANT — the driver can be blocked at boot with no visible error.\nRun these now to confirm the service actually started:",
-        Lang::Tr => "\nÖNEMLİ — sürücü boot'ta görünür hata vermeden engellenebilir.\nGerçekten başladığını doğrulamak için şimdi şunları çalıştırın:",
-    };
-    format!(
-        "{intro}\n\
-         \n\
-         Get-Service Bosphorus                     # Status = Running olmalı\n\
-         Get-Service WinDivert ; sc.exe query WinDivert\n\
-         Get-WinEvent -LogName Application -MaxEvents 30 |\n\
-         \x20\x20Where-Object ProviderName -eq 'Bosphorus' | Format-List TimeCreated,LevelDisplayName,Message\n\
-         Get-WinEvent -LogName 'Microsoft-Windows-CodeIntegrity/Operational' -MaxEvents 20 |\n\
-         \x20\x20Where-Object Message -match 'WinDivert'\n\
-         Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard |\n\
-         \x20\x20Select-Object -ExpandProperty SecurityServicesRunning       # '2' -> HVCI aktif\n\
-         Get-ChildItem \"$env:ProgramData\\Bosphorus\\profiles\\*.json\" | Select-Object Name,LastWriteTime\n"
-    )
+    match get() {
+        Lang::En => "\nRun these to confirm the service and driver are running:\n\n\
+             Get-Service Bosphorus                     # Status = Running\n\
+             Get-Service WinDivert ; sc.exe query WinDivert\n\
+             Get-WinEvent -LogName Application -MaxEvents 30 |\n\
+             \x20\x20Where-Object ProviderName -eq 'Bosphorus' | Format-List TimeCreated,LevelDisplayName,Message\n\
+             Get-WinEvent -LogName 'Microsoft-Windows-CodeIntegrity/Operational' -MaxEvents 20 |\n\
+             \x20\x20Where-Object Message -match 'WinDivert'\n\
+             Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard |\n\
+             \x20\x20Select-Object -ExpandProperty SecurityServicesRunning       # '2' -> HVCI enabled\n\
+             Get-ChildItem \"$env:ProgramData\\Bosphorus\\profiles\\*.json\" | Select-Object Name,LastWriteTime\n"
+            .to_string(),
+        Lang::Tr => "\nHizmetin ve sürücünün çalıştığını doğrulamak için şunları çalıştırın:\n\n\
+             Get-Service Bosphorus                     # Durum = Çalışıyor olmalı\n\
+             Get-Service WinDivert ; sc.exe query WinDivert\n\
+             Get-WinEvent -LogName Application -MaxEvents 30 |\n\
+             \x20\x20Where-Object ProviderName -eq 'Bosphorus' | Format-List TimeCreated,LevelDisplayName,Message\n\
+             Get-WinEvent -LogName 'Microsoft-Windows-CodeIntegrity/Operational' -MaxEvents 20 |\n\
+             \x20\x20Where-Object Message -match 'WinDivert'\n\
+             Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard |\n\
+             \x20\x20Select-Object -ExpandProperty SecurityServicesRunning       # '2' -> HVCI etkin\n\
+             Get-ChildItem \"$env:ProgramData\\Bosphorus\\profiles\\*.json\" | Select-Object Name,LastWriteTime\n"
+            .to_string(),
+    }
 }
 
 pub fn age_label(unix: u64, now: u64) -> String {

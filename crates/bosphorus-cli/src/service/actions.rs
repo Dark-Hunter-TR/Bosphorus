@@ -875,18 +875,19 @@ fn wants_plain(args: &[String]) -> bool {
 }
 
 pub fn display_report(report: &ActionReport, args: &[String]) -> anyhow::Result<()> {
+    let verbose = args.iter().any(|a| a == "--verbose");
     if wants_plain(args) {
-        for line in report.plain_lines() {
+        for line in report.plain_lines_with_details(verbose) {
             println!("{line}");
         }
         return Ok(());
     }
     let ascii =
         args.iter().any(|a| a == "--ascii") || std::env::var_os("BOSPHORUS_ASCII").is_some();
-    match render_report_screen(report, ascii) {
+    match render_report_screen(report, ascii, verbose) {
         Ok(()) => Ok(()),
         Err(_) => {
-            for line in report.plain_lines() {
+            for line in report.plain_lines_with_details(verbose) {
                 println!("{line}");
             }
             Ok(())
@@ -915,27 +916,81 @@ impl Drop for ReportTermGuard {
     }
 }
 
-fn render_report_screen(report: &ActionReport, ascii: bool) -> anyhow::Result<()> {
+fn render_report_screen(
+    report: &ActionReport,
+    ascii: bool,
+    show_details: bool,
+) -> anyhow::Result<()> {
     let guard = ReportTermGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
+    let mut show_details = show_details;
+    let mut scroll = 0usize;
     let result = (|| -> anyhow::Result<()> {
         loop {
+            let mut width = 0u16;
+            let mut height = 0u16;
             terminal.draw(|frame| {
                 let area = frame.area();
-                report.render(frame, area, ascii);
+                width = area.width;
+                height = area.height;
+                report.render_with_details(frame, area, ascii, show_details, scroll);
             })?;
+            let max_scroll = if show_details {
+                report.max_detail_scroll(width, height)
+            } else {
+                0
+            };
+            if scroll > max_scroll {
+                scroll = max_scroll;
+            }
             if event::poll(Duration::from_millis(100))? {
                 match event::read()? {
                     Event::Key(key) if key.kind != KeyEventKind::Release => {
                         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                        match key.code {
-                            KeyCode::Char('q')
-                            | KeyCode::Char('Q')
-                            | KeyCode::Esc
-                            | KeyCode::Enter => break,
-                            KeyCode::Char('c') if ctrl => break,
-                            _ => {}
+                        if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
+                            break;
+                        }
+                        if show_details {
+                            match key.code {
+                                KeyCode::Char('q')
+                                | KeyCode::Char('Q')
+                                | KeyCode::Esc
+                                | KeyCode::Enter => break,
+                                KeyCode::Char('d') | KeyCode::Char('D') => {
+                                    show_details = false;
+                                    scroll = 0;
+                                }
+                                KeyCode::Up | KeyCode::Char('k') => {
+                                    scroll = scroll.saturating_sub(1);
+                                }
+                                KeyCode::Down | KeyCode::Char('j') => {
+                                    scroll = scroll.saturating_add(1);
+                                }
+                                KeyCode::PageUp => {
+                                    scroll = scroll
+                                        .saturating_sub(ActionReport::detail_visible_rows(height));
+                                }
+                                KeyCode::PageDown => {
+                                    scroll = scroll
+                                        .saturating_add(ActionReport::detail_visible_rows(height));
+                                }
+                                KeyCode::Home | KeyCode::Char('g') => scroll = 0,
+                                KeyCode::End | KeyCode::Char('G') => scroll = max_scroll,
+                                _ => {}
+                            }
+                        } else {
+                            match key.code {
+                                KeyCode::Char('q')
+                                | KeyCode::Char('Q')
+                                | KeyCode::Esc
+                                | KeyCode::Enter => break,
+                                KeyCode::Char('d') | KeyCode::Char('D') => {
+                                    show_details = true;
+                                    scroll = 0;
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     Event::Resize(_, _) => {}

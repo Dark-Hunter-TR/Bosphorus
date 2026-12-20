@@ -177,7 +177,7 @@ impl FilterCheckScreen {
             ])
         } else {
             Footer::new([
-                (DETAILS_KEY, i18n::t(Msg::FilterCheckFooterDetails)),
+                (DETAILS_KEY, i18n::t(Msg::FooterDetails)),
                 (i18n::t(Msg::KeyQEsc), i18n::t(Msg::FooterClose)),
             ])
         }
