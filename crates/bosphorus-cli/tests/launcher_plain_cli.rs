@@ -34,6 +34,92 @@ fn stdout_text(out: &Output) -> String {
         .replace("\r\n", "\n")
 }
 
+fn run_with_input_timeout(
+    args: &[&str],
+    envs: &[(&str, &str)],
+    input: &str,
+    timeout: Duration,
+) -> Output {
+    let mut cmd = base_cmd();
+    cmd.args(args)
+        .envs(envs.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn bosphorus");
+    {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        stdin.write_all(input.as_bytes()).expect("write menu input");
+    }
+    let status = match wait_with_timeout(&mut child, timeout) {
+        Some(status) => status,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("bosphorus {args:?} did not exit after stdin closed");
+        }
+    };
+    let mut stdout = Vec::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        pipe.read_to_end(&mut stdout).expect("read child stdout");
+    }
+    let mut stderr = Vec::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        pipe.read_to_end(&mut stderr).expect("read child stderr");
+    }
+    Output {
+        status,
+        stdout,
+        stderr,
+    }
+}
+
+#[test]
+fn launcher_plain_empty_input_reprompts_then_closed_stdin_quits() {
+    let out = run_with_input_timeout(
+        &["--plain", "--lang", "en"],
+        &[],
+        "\n",
+        Duration::from_secs(10),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = stdout_text(&out);
+    assert_eq!(
+        text.matches("BOSPHORUS v").count(),
+        2,
+        "empty input must re-prompt before closed stdin quits:\n{text}"
+    );
+    assert_eq!(text.matches("\n  > ").count(), 2, "{text}");
+}
+
+#[test]
+fn launcher_plain_invalid_and_out_of_range_input_reprompt() {
+    let out = run_with_input_timeout(
+        &["--plain", "--lang", "en"],
+        &[],
+        "nope\n0\n999\nq\n",
+        Duration::from_secs(10),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = stdout_text(&out);
+    assert_eq!(
+        text.matches("BOSPHORUS v").count(),
+        4,
+        "three invalid choices re-prompt, then q quits:\n{text}"
+    );
+    assert!(!text.contains('\x1b'), "{text:?}");
+}
+
 #[test]
 fn launcher_plain_flag_is_fully_localized_in_english() {
     let out = run_with_input(&["--plain", "--lang", "en"], &[], "q\n");

@@ -19,10 +19,11 @@ use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 
 use bosphorus_ui::about_screen::{AboutInfo, AboutLogs, AboutScreen};
+use bosphorus_ui::keymap::{self, Action as KeyAction, Layer as KeyLayer};
 use bosphorus_ui::launcher_inline;
 use bosphorus_ui::launcher_menu::{self, MenuItem, MenuModel};
 use bosphorus_ui::wait_policy::{wait_for_enter, WaitPolicy};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -634,28 +635,15 @@ fn render_about_interactive(screen: &AboutScreen, ascii: bool) -> anyhow::Result
             if event::poll(Duration::from_millis(100))? {
                 match event::read()? {
                     Event::Key(key) if key.kind != KeyEventKind::Release => {
-                        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                        if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
-                            break;
-                        }
+                        let mut layers = vec![KeyLayer::Screen];
                         if show_details {
-                            match key.code {
-                                KeyCode::Char('q')
-                                | KeyCode::Char('Q')
-                                | KeyCode::Esc
-                                | KeyCode::Enter => break,
-                                KeyCode::Char('d') | KeyCode::Char('D') => show_details = false,
-                                _ => {}
-                            }
-                        } else {
-                            match key.code {
-                                KeyCode::Char('q')
-                                | KeyCode::Char('Q')
-                                | KeyCode::Esc
-                                | KeyCode::Enter => break,
-                                KeyCode::Char('d') | KeyCode::Char('D') => show_details = true,
-                                _ => {}
-                            }
+                            layers.push(KeyLayer::Details);
+                        }
+                        match keymap::resolve(&layers, &key) {
+                            KeyAction::Quit => break,
+                            KeyAction::Back => show_details = false,
+                            KeyAction::ToggleDetails => show_details = true,
+                            _ => {}
                         }
                     }
                     Event::Resize(_, _) => {}
@@ -696,19 +684,22 @@ fn plain_menu(installed: bool, elevated: bool) -> LauncherChoice {
         print!("{}", launcher_menu::plain_prompt());
         let _ = io::stdout().flush();
         let mut line = String::new();
-        let read = io::stdin().read_line(&mut line).unwrap_or(0);
-        if read == 0 {
-            return LauncherChoice::Quit;
+        match io::stdin().read_line(&mut line) {
+            Ok(0) | Err(_) => return LauncherChoice::Quit,
+            Ok(_) => {}
         }
         let trimmed = line.trim();
-        if trimmed.eq_ignore_ascii_case("q") {
+        if trimmed.is_empty() {
+            continue;
+        }
+        if keymap::is_plain_quit(trimmed) {
             return LauncherChoice::Quit;
         }
         let Ok(index) = trimmed.parse::<usize>() else {
-            return LauncherChoice::Quit;
+            continue;
         };
         if index == 0 || index > model.items.len() {
-            return LauncherChoice::Quit;
+            continue;
         }
         let item = model.items[index - 1];
         if item == MenuItem::ToggleLang {

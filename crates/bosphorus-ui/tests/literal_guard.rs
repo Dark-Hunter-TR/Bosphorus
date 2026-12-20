@@ -26,10 +26,55 @@ const MIGRATED_SURFACES: &[(&str, &str)] = &[
         "bosphorus-ui/src/launcher_inline.rs",
         include_str!("../src/launcher_inline.rs"),
     ),
+    (
+        "bosphorus-ui/src/keymap.rs",
+        include_str!("../src/keymap.rs"),
+    ),
 ];
 
+/// Screens and interactive handlers that must route Esc / q / Q through the
+/// shared `keymap` module instead of matching the key codes themselves.
+const DIRECT_KEY_GUARDED: &[(&str, &str)] = &[
+    (
+        "bosphorus-ui/src/about_screen.rs",
+        include_str!("../src/about_screen.rs"),
+    ),
+    (
+        "bosphorus-ui/src/filter_check_screen.rs",
+        include_str!("../src/filter_check_screen.rs"),
+    ),
+    (
+        "bosphorus-ui/src/action_report.rs",
+        include_str!("../src/action_report.rs"),
+    ),
+    (
+        "bosphorus-ui/src/status_screen.rs",
+        include_str!("../src/status_screen.rs"),
+    ),
+    ("bosphorus-ui/src/tui.rs", include_str!("../src/tui.rs")),
+    (
+        "bosphorus-cli/src/launcher.rs",
+        include_str!("../../bosphorus-cli/src/launcher.rs"),
+    ),
+    (
+        "bosphorus-cli/src/engine_cmd.rs",
+        include_str!("../../bosphorus-cli/src/engine_cmd.rs"),
+    ),
+    (
+        "bosphorus-cli/src/service/status.rs",
+        include_str!("../../bosphorus-cli/src/service/status.rs"),
+    ),
+    (
+        "bosphorus-cli/src/service/actions.rs",
+        include_str!("../../bosphorus-cli/src/service/actions.rs"),
+    ),
+];
+
+const FORBIDDEN_DIRECT_KEYS: &[&str] =
+    &["KeyCode::Esc", "KeyCode::Char('q')", "KeyCode::Char('Q')"];
+
 /// Non-prose technical constants allowed in migrated surface source files.
-const ALLOWED_TECHNICAL_LITERALS: &[&str] = &["d", "OK", "WARN", "ERROR", "snake_case"];
+const ALLOWED_TECHNICAL_LITERALS: &[&str] = &["d", "q", "OK", "WARN", "ERROR", "snake_case"];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Literal {
@@ -215,6 +260,30 @@ fn literal_violations(name: &str, source: &str) -> Vec<String> {
         .collect()
 }
 
+fn production_source(source: &str) -> &str {
+    match source.find("#[cfg(test)]") {
+        Some(index) => &source[..index],
+        None => source,
+    }
+}
+
+fn direct_key_violations(name: &str, source: &str) -> Vec<String> {
+    let source = production_source(source);
+    let mut violations = Vec::new();
+    for (index, line) in source.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or(line);
+        for pattern in FORBIDDEN_DIRECT_KEYS {
+            if code.contains(pattern) {
+                violations.push(format!(
+                    "{name}:{}: matches `{pattern}` directly",
+                    index + 1
+                ));
+            }
+        }
+    }
+    violations
+}
+
 #[test]
 fn migrated_surfaces_have_no_user_facing_literals_outside_catalog() {
     let mut violations = Vec::new();
@@ -237,6 +306,62 @@ fn guard_rejects_unknown_literals_and_allows_technical_constants() {
         literal_violations("sample.rs", r#"let x = "q / Esc";"#),
         vec!["sample.rs:1: \"q / Esc\""]
     );
+}
+
+#[test]
+fn screen_modules_do_not_match_esc_or_q_keys_directly() {
+    let mut violations = Vec::new();
+    for (name, source) in DIRECT_KEY_GUARDED {
+        violations.extend(direct_key_violations(name, source));
+    }
+    assert!(
+        violations.is_empty(),
+        "screen modules must resolve Esc/q/Q through the shared keymap:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn direct_key_guard_rejects_esc_and_q_but_allows_other_keys_and_test_code() {
+    let rejected = direct_key_violations(
+        "sample.rs",
+        r#"
+fn handle(key: KeyCode) {
+    match key {
+        KeyCode::Esc => {}
+        KeyCode::Char('q') => {}
+        KeyCode::Char('Q') => {}
+    }
+}
+"#,
+    );
+    assert_eq!(rejected.len(), 3, "{rejected:?}");
+    assert!(rejected.iter().any(|line| line.contains("KeyCode::Esc")));
+    assert!(rejected.iter().any(|line| line.contains("Char('q')")));
+    assert!(rejected.iter().any(|line| line.contains("Char('Q')")));
+
+    let allowed = r#"
+fn handle(key: KeyCode) {
+    match key {
+        KeyCode::Enter => {}
+        KeyCode::Char('r') => {}
+        KeyCode::Char('k') => {}
+    }
+}
+"#;
+    assert!(direct_key_violations("sample.rs", allowed).is_empty());
+
+    let test_only = r#"
+#[cfg(test)]
+mod tests {
+    fn inject() {
+        let _ = KeyCode::Esc;
+        let _ = KeyCode::Char('q');
+        let _ = KeyCode::Char('Q');
+    }
+}
+"#;
+    assert!(direct_key_violations("sample.rs", test_only).is_empty());
 }
 
 #[test]

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use bosphorus_ui::ipc::{self, IpcError};
+use bosphorus_ui::keymap::{self, Action as KeyAction, Layer as KeyLayer};
 use bosphorus_ui::paths::{resolve_mask_public_ip, stores_with_override, user_data_dir};
 use bosphorus_ui::profiles::scan_stores;
 use bosphorus_ui::snapshot::RuntimeSnapshot;
@@ -21,7 +22,7 @@ use bosphorus_ui::status_screen::{
 };
 use bosphorus_ui::util::{mask_ips_in_text, now_unix};
 use bosphorus_ui::view::{build_view, IspView, ViewData};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -317,38 +318,22 @@ fn run_interactive(ascii: bool, mask_public_ip: bool) -> anyhow::Result<()> {
         if event::poll(Duration::from_millis(250))? {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
-                    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                    if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
-                        break;
-                    }
+                    let mut layers = vec![KeyLayer::Screen];
                     if show_details {
-                        match key.code {
-                            KeyCode::Char('q')
-                            | KeyCode::Char('Q')
-                            | KeyCode::Esc
-                            | KeyCode::Enter => break,
-                            KeyCode::Char('d') | KeyCode::Char('D') => show_details = false,
-                            KeyCode::Char('r') | KeyCode::Char('R') => {
+                        layers.push(KeyLayer::Details);
+                    }
+                    match keymap::resolve(&layers, &key) {
+                        KeyAction::Quit => break,
+                        KeyAction::Back => show_details = false,
+                        KeyAction::ToggleDetails => show_details = true,
+                        KeyAction::Pass => {
+                            if matches!(key.code, KeyCode::Char('r') | KeyCode::Char('R')) {
                                 if let Ok(next) = collect_status(mask_public_ip) {
                                     screen = next;
                                 }
                             }
-                            _ => {}
                         }
-                    } else {
-                        match key.code {
-                            KeyCode::Char('q')
-                            | KeyCode::Char('Q')
-                            | KeyCode::Esc
-                            | KeyCode::Enter => break,
-                            KeyCode::Char('d') | KeyCode::Char('D') => show_details = true,
-                            KeyCode::Char('r') | KeyCode::Char('R') => {
-                                if let Ok(next) = collect_status(mask_public_ip) {
-                                    screen = next;
-                                }
-                            }
-                            _ => {}
-                        }
+                        _ => {}
                     }
                 }
                 Event::Resize(_, _) => {}

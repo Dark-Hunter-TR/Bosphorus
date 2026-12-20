@@ -9,7 +9,8 @@ use std::time::Duration;
 use bosphorus_ui::action_report::{ActionOutcome, ActionReport};
 use bosphorus_ui::components::{Step, StepStatus};
 use bosphorus_ui::i18n::{self as ui_i18n, Msg as UiMsg};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use bosphorus_ui::keymap::{self as ui_keymap, Action as KeyAction, Layer as KeyLayer};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -965,20 +966,21 @@ fn render_report_screen(
             if event::poll(Duration::from_millis(100))? {
                 match event::read()? {
                     Event::Key(key) if key.kind != KeyEventKind::Release => {
-                        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                        if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
-                            break;
-                        }
+                        let mut layers = vec![KeyLayer::Screen];
                         if show_details {
-                            match key.code {
-                                KeyCode::Char('q')
-                                | KeyCode::Char('Q')
-                                | KeyCode::Esc
-                                | KeyCode::Enter => break,
-                                KeyCode::Char('d') | KeyCode::Char('D') => {
-                                    show_details = false;
-                                    scroll = 0;
-                                }
+                            layers.push(KeyLayer::Details);
+                        }
+                        match ui_keymap::resolve(&layers, &key) {
+                            KeyAction::Quit => break,
+                            KeyAction::Back => {
+                                show_details = false;
+                                scroll = 0;
+                            }
+                            KeyAction::ToggleDetails => {
+                                show_details = true;
+                                scroll = 0;
+                            }
+                            KeyAction::Pass if show_details => match key.code {
                                 KeyCode::Up | KeyCode::Char('k') => {
                                     scroll = scroll.saturating_sub(1);
                                 }
@@ -996,19 +998,8 @@ fn render_report_screen(
                                 KeyCode::Home | KeyCode::Char('g') => scroll = 0,
                                 KeyCode::End | KeyCode::Char('G') => scroll = max_scroll,
                                 _ => {}
-                            }
-                        } else {
-                            match key.code {
-                                KeyCode::Char('q')
-                                | KeyCode::Char('Q')
-                                | KeyCode::Esc
-                                | KeyCode::Enter => break,
-                                KeyCode::Char('d') | KeyCode::Char('D') => {
-                                    show_details = true;
-                                    scroll = 0;
-                                }
-                                _ => {}
-                            }
+                            },
+                            _ => {}
                         }
                     }
                     Event::Resize(_, _) => {}

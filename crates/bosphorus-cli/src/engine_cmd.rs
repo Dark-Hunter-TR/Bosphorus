@@ -17,7 +17,8 @@ use bosphorus_divert::{compile_filter, DivertError, Layer, OpenFlags, Param, Win
 use bosphorus_ui::filter_check_screen::{
     FilterCheckCase, FilterCheckEntry, FilterCheckReport, FilterCheckScreen,
 };
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use bosphorus_ui::keymap::{self, Action as KeyAction, Layer as KeyLayer};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -647,20 +648,21 @@ fn run_filter_check_interactive(screen: &mut FilterCheckScreen, ascii: bool) -> 
             if event::poll(Duration::from_millis(100))? {
                 match event::read()? {
                     Event::Key(key) if key.kind != KeyEventKind::Release => {
-                        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                        if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
-                            break;
-                        }
+                        let mut layers = vec![KeyLayer::Screen];
                         if screen.show_details {
-                            match key.code {
-                                KeyCode::Char('q')
-                                | KeyCode::Char('Q')
-                                | KeyCode::Esc
-                                | KeyCode::Enter => break,
-                                KeyCode::Char('d') | KeyCode::Char('D') => {
-                                    screen.show_details = false;
-                                    screen.scroll = 0;
-                                }
+                            layers.push(KeyLayer::Details);
+                        }
+                        match keymap::resolve(&layers, &key) {
+                            KeyAction::Quit => break,
+                            KeyAction::Back => {
+                                screen.show_details = false;
+                                screen.scroll = 0;
+                            }
+                            KeyAction::ToggleDetails => {
+                                screen.show_details = true;
+                                screen.scroll = 0;
+                            }
+                            KeyAction::Pass if screen.show_details => match key.code {
                                 KeyCode::Up | KeyCode::Char('k') => {
                                     screen.scroll = screen.scroll.saturating_sub(1);
                                 }
@@ -680,19 +682,8 @@ fn run_filter_check_interactive(screen: &mut FilterCheckScreen, ascii: bool) -> 
                                 KeyCode::Home | KeyCode::Char('g') => screen.scroll = 0,
                                 KeyCode::End | KeyCode::Char('G') => screen.scroll = max_scroll,
                                 _ => {}
-                            }
-                        } else {
-                            match key.code {
-                                KeyCode::Char('q')
-                                | KeyCode::Char('Q')
-                                | KeyCode::Esc
-                                | KeyCode::Enter => break,
-                                KeyCode::Char('d') | KeyCode::Char('D') => {
-                                    screen.show_details = true;
-                                    screen.scroll = 0;
-                                }
-                                _ => {}
-                            }
+                            },
+                            _ => {}
                         }
                     }
                     Event::Resize(_, _) => {}
