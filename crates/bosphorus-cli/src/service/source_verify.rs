@@ -5,6 +5,20 @@
 //! verifies its SHA-256 against the launcher's hash, and copies those exact
 //! bytes to the protected install directory. A file swapped after UAC approval
 //! therefore fails verification instead of being written.
+//!
+//! # What the hashes protect
+//!
+//! The hashes bind the elevated copy step to the exact bytes the launcher
+//! inspected. They protect the sibling `WinDivert.dll` / `WinDivert64.sys`
+//! files and the files written into the protected directory from being
+//! swapped between the launcher's check and the elevated child's read.
+//!
+//! The launching exe itself is not authenticated by these hashes: a local
+//! attacker who can replace the exe can also replace the hash arguments. The
+//! exe is trusted through the UAC prompt (its path and publisher as shown by
+//! Windows). Once copied, the elevated process loads `WinDivert.dll` only by
+//! full path from the verified protected copy, never through the default DLL
+//! search order.
 
 use std::ffi::OsString;
 use std::path::Path;

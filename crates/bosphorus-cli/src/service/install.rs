@@ -1087,10 +1087,14 @@ fn preflight_windivert(collateral_dir: &std::path::Path, force: bool) -> anyhow:
     }
 }
 
-type WinDivertOpenFn = unsafe extern "system" fn(*const i8, i32, i16, u64) -> HANDLE;
-type WinDivertCloseFn = unsafe extern "system" fn(HANDLE) -> windows::Win32::Foundation::BOOL;
+type WinDivertOpenFn = unsafe extern "C" fn(*const i8, i32, i16, u64) -> HANDLE;
+type WinDivertCloseFn = unsafe extern "C" fn(HANDLE) -> windows::Win32::Foundation::BOOL;
 
 fn preflight_windivert_open(collateral_dir: &Path) -> Result<(), String> {
+    // The binary has no static import of WinDivert.dll (the runtime loader in
+    // bosphorus-divert resolves it explicitly), so this full-path load from the
+    // verified protected copy is the only WinDivert load in the elevated
+    // install process. It must never fall back to the default DLL search order.
     let dll = collateral_dir.join("WinDivert.dll");
     super::install_path::ensure_regular_file(&dll).map_err(|e| e.to_string())?;
     let wide_dll: Vec<u16> = dll

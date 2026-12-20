@@ -18,10 +18,11 @@ pub fn calc_checksums(
         Some(a) => a.as_mut_ptr(),
         None => std::ptr::null_mut(),
     };
+    let api = crate::dll::api().map_err(DivertError::Load)?;
     // SAFETY: `packet` is a valid mutable region of exactly `packet.len()`
     // bytes; `addr_ptr` is null or a valid `WINDIVERT_ADDRESS`.
     let ok = unsafe {
-        windivert_sys::WinDivertHelperCalcChecksums(
+        (api.helper_calc_checksums)(
             packet.as_mut_ptr().cast(),
             packet.len() as u32,
             addr_ptr,

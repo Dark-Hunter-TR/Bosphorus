@@ -763,6 +763,14 @@ bosphorus tui
 - **Third-party bytes are marked as such.** The WinDivert filter fragments
   and the static decoy `ClientHello` are copied byte-for-byte from
   GoodbyeDPI and kept that way deliberately.
+- **Elevation verifies what it copies, and the service loads WinDivert by
+  full path.** Before UAC, the launcher hashes the running `bosphorus.exe` and
+  its sibling `WinDivert.dll` / `WinDivert64.sys`; the elevated child reads
+  those exact bytes, re-checks the SHA-256 values, and only then writes the
+  protected copies. The exe itself is trusted through the UAC prompt (its path
+  and publisher), since a local attacker who can replace it can also replace
+  the hashes. The elevated process loads `WinDivert.dll` only by full path
+  from the verified protected copy, never through the default DLL search order.
 - **Bounded memory for long-running use.** Idle targets are evicted, a hard
   cap limits how many are tracked at once, and a periodic digest lets you
   watch the footprint over a multi-day run.

@@ -37,11 +37,10 @@ impl WinDivertHandle {
         priority: i16,
         flags: OpenFlags,
     ) -> Result<Self, DivertError> {
+        let api = crate::dll::api().map_err(DivertError::Load)?;
         // SAFETY: `filter` is a valid NUL-terminated C string for the duration
         // of the call; the layer/flags newtypes carry only valid bit patterns.
-        let raw = unsafe {
-            windivert_sys::WinDivertOpen(filter.as_ptr(), layer.to_sys(), priority, flags.to_sys())
-        };
+        let raw = unsafe { (api.open)(filter.as_ptr(), layer.to_sys(), priority, flags.to_sys()) };
         if raw == INVALID_HANDLE_VALUE {
             return Err(DivertError::Open(WinError::last()));
         }
@@ -62,12 +61,13 @@ impl WinDivertHandle {
     /// metadata without lending `buf` back to the caller. Capture loops that
     /// retry receive errors need this so each attempt can reborrow `buf`.
     pub fn recv_into(&self, buf: &mut [u8]) -> Result<(usize, Address), DivertError> {
+        let api = crate::dll::api().map_err(DivertError::Load)?;
         let mut addr = Address::zeroed();
         let mut recv_len: u32 = 0;
         // SAFETY: `buf` is a valid mutable region of `buf.len()` bytes;
         // `recv_len` and `addr` are valid out-params.
         let ok = unsafe {
-            windivert_sys::WinDivertRecv(
+            (api.recv)(
                 self.raw,
                 buf.as_mut_ptr().cast(),
                 buf.len() as u32,
@@ -88,11 +88,12 @@ impl WinDivertHandle {
 
     /// `WinDivertSend`. Injects `data`; direction follows `addr.Outbound`.
     pub fn send(&self, data: &[u8], addr: &Address) -> Result<u32, DivertError> {
+        let api = crate::dll::api().map_err(DivertError::Load)?;
         let mut sent: u32 = 0;
         // SAFETY: `data` is a valid region of `data.len()` bytes; `addr` points
         // to a valid `WINDIVERT_ADDRESS`; `sent` is a valid out-param.
         let ok = unsafe {
-            windivert_sys::WinDivertSend(
+            (api.send)(
                 self.raw,
                 data.as_ptr().cast(),
                 data.len() as u32,
@@ -108,9 +109,10 @@ impl WinDivertHandle {
     }
 
     pub fn get_param(&self, p: Param) -> Result<u64, DivertError> {
+        let api = crate::dll::api().map_err(DivertError::Load)?;
         let mut v: u64 = 0;
         // SAFETY: `v` is a valid out-param; handle is valid.
-        let ok = unsafe { windivert_sys::WinDivertGetParam(self.raw, p.to_sys(), &mut v) };
+        let ok = unsafe { (api.get_param)(self.raw, p.to_sys(), &mut v) };
         if ok.as_bool() {
             Ok(v)
         } else {
@@ -119,8 +121,9 @@ impl WinDivertHandle {
     }
 
     pub fn set_param(&self, p: Param, value: u64) -> Result<(), DivertError> {
+        let api = crate::dll::api().map_err(DivertError::Load)?;
         // SAFETY: handle is valid; no other preconditions.
-        let ok = unsafe { windivert_sys::WinDivertSetParam(self.raw, p.to_sys(), value) };
+        let ok = unsafe { (api.set_param)(self.raw, p.to_sys(), value) };
         if ok.as_bool() {
             Ok(())
         } else {
@@ -139,10 +142,9 @@ impl WinDivertHandle {
     /// `WinDivertShutdown(BOTH)` — unblocks any in-flight `recv` and stops
     /// further recv/send. Safe to call from another thread.
     pub fn shutdown_both(&self) -> Result<(), DivertError> {
+        let api = crate::dll::api().map_err(DivertError::Load)?;
         // SAFETY: handle is valid; `Both` = 3 is a valid shutdown mode.
-        let ok = unsafe {
-            windivert_sys::WinDivertShutdown(self.raw, windivert_sys::WinDivertShutdownMode::Both)
-        };
+        let ok = unsafe { (api.shutdown)(self.raw, windivert_sys::WinDivertShutdownMode::Both) };
         if ok.as_bool() {
             Ok(())
         } else {
@@ -155,8 +157,10 @@ impl Drop for WinDivertHandle {
     fn drop(&mut self) {
         // SAFETY: `raw` came from `WinDivertOpen`, is non-invalid, and is closed
         // exactly once here.
-        unsafe {
-            let _ = windivert_sys::WinDivertClose(self.raw);
+        if let Ok(api) = crate::dll::api() {
+            unsafe {
+                let _ = (api.close)(self.raw);
+            }
         }
     }
 }

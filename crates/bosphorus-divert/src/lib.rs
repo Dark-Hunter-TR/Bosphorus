@@ -30,6 +30,7 @@
 mod address;
 mod checksum;
 mod compile;
+mod dll;
 mod error;
 mod handle;
 mod open;

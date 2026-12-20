@@ -731,6 +731,15 @@ Get-ChildItem "$env:ProgramData\Bosphorus\profiles\*.json" | Select Name, LastWr
 - **Üçüncü taraf baytları öyle işaretlenir.** WinDivert filtre parçaları ve
   statik yem `ClientHello`, GoodbyeDPI'dan bayt bayt kopyalanmıştır ve
   bilerek öyle tutulur.
+- **Yükseltme, kopyaladığını doğrular ve hizmet WinDivert'i tam yolla
+  yükler.** UAC'den önce başlatıcı, çalışan `bosphorus.exe` ile yanındaki
+  `WinDivert.dll` / `WinDivert64.sys` dosyalarının SHA-256 özetini alır;
+  yükseltilmiş alt süreç tam bu baytları okuyup özetleri yeniden doğrular ve
+  ancak ondan sonra korumalı kopyaları yazar. Exe'nin kendisi UAC istemiyle
+  (yolu ve yayıncısı) güvenilir; çünkü onu değiştirebilen yerel bir saldırgan
+  özetleri de değiştirebilir. Yükseltilmiş süreç `WinDivert.dll` dosyasını
+  yalnızca doğrulanmış korumalı kopyadan tam yolla yükler, varsayılan DLL
+  arama sırasını kullanmaz.
 - **Uzun süreli kullanım için sınırlı bellek.** Boşta duran hedefler
   tahliye edilir, sabit bir üst sınır aynı anda kaç tanesinin izlendiğini
   sınırlar ve periyodik bir özet günlerce süren bir çalışmada ayak izini

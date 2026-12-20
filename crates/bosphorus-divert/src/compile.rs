@@ -23,10 +23,11 @@ pub fn eval_filter(
     packet: &[u8],
     addr: &crate::Address,
 ) -> Result<bool, crate::DivertError> {
+    let api = crate::dll::api().map_err(crate::DivertError::Load)?;
     // SAFETY: `filter` is NUL-terminated; `packet` is a valid region of
     // `packet.len()` bytes; `addr` points to a valid WINDIVERT_ADDRESS.
     let ok = unsafe {
-        windivert_sys::WinDivertHelperEvalFilter(
+        (api.helper_eval_filter)(
             filter.as_ptr(),
             packet.as_ptr().cast(),
             packet.len() as u32,
@@ -45,12 +46,13 @@ pub fn eval_filter(
 }
 
 pub fn compile_filter(filter: &CStr, layer: Layer) -> Result<(), FilterCompileError> {
+    let api = crate::dll::api().map_err(|msg| FilterCompileError { pos: 0, msg })?;
     let mut err_str: *const c_char = std::ptr::null();
     let mut err_pos: u32 = 0;
     // SAFETY: `filter` is a valid NUL-terminated C string; `object`/`objLen` are
     // NULL/0 (validation only); `err_str`/`err_pos` are valid out-params.
     let ok = unsafe {
-        windivert_sys::WinDivertHelperCompileFilter(
+        (api.helper_compile_filter)(
             filter.as_ptr(),
             layer.to_sys(),
             std::ptr::null_mut(),

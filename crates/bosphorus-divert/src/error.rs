@@ -69,6 +69,8 @@ pub enum DivertError {
     Checksum(WinError),
     #[error("WinDivertHelperEvalFilter failed: {0}")]
     Filter(WinError),
+    #[error("WinDivert runtime load failed: {0}")]
+    Load(String),
 }
 
 #[cfg(test)]

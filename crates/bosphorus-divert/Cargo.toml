@@ -10,5 +10,5 @@ publish = false
 
 [dependencies]
 windivert-sys = "0.10"
-windows = { workspace = true }
+windows = { workspace = true, features = ["Win32_System_LibraryLoader"] }
 thiserror = { workspace = true }
