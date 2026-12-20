@@ -1,4 +1,4 @@
-﻿//! Service action orchestration: ActionReport rendering, Windows
+//! Service action orchestration: ActionReport rendering, Windows
 //! start/stop/restart/install/uninstall, and verified elevated child flow.
 
 use std::ffi::{OsStr, OsString};
@@ -494,8 +494,12 @@ fn execute_action_raw(action: ServiceAction, args: &[String]) -> ActionReport {
     }
 }
 
+fn action_requires_migration(action: ServiceAction) -> bool {
+    matches!(action, ServiceAction::Start | ServiceAction::Restart)
+}
+
 fn service_needs_migration(action: ServiceAction) -> bool {
-    if action == ServiceAction::Install {
+    if !action_requires_migration(action) {
         return false;
     }
     let Ok(state) = query_scm_state() else {
@@ -536,7 +540,7 @@ pub fn execute_action(action: ServiceAction, args: &[String]) -> ActionReport {
     let migrate_first_requested = args
         .iter()
         .any(|a| a == super::source_verify::MIGRATE_FIRST_ARG);
-    if action != ServiceAction::Install
+    if action_requires_migration(action)
         && (migrate_first_requested || service_needs_migration(action))
     {
         let install_opts = match super::install::parse_args(args) {
@@ -739,6 +743,7 @@ fn merge_verification(
 enum LaunchPlan {
     InstallCurrent,
     MigrateThenAct,
+    CurrentExeDirect,
     InstalledService(PathBuf),
 }
 
@@ -754,14 +759,21 @@ fn launch_plan_for(
     if matches!(state, ScmState::NotInstalled) {
         return Err(ui_i18n::t(UiMsg::ActionServiceNotInstalled).to_string());
     }
-    if service_exe_protected {
-        let exe =
-            service_exe.ok_or_else(|| ui_i18n::t(UiMsg::ActionServiceNotInstalled).to_string())?;
-        Ok(LaunchPlan::InstalledService(exe.to_path_buf()))
-    } else {
-        // Never elevate the user-writable installed service binary. Launch the
-        // current exe (verified by hash before UAC) to migrate first, then act.
-        Ok(LaunchPlan::MigrateThenAct)
+    match action {
+        // Stop and uninstall never execute the service image. Always elevate
+        // the current exe and act directly on the SCM entry, with no copy or
+        // migration, even when the installed image is already protected.
+        ServiceAction::Stop | ServiceAction::Uninstall => Ok(LaunchPlan::CurrentExeDirect),
+        ServiceAction::Start | ServiceAction::Restart if service_exe_protected => {
+            let exe = service_exe
+                .ok_or_else(|| ui_i18n::t(UiMsg::ActionServiceNotInstalled).to_string())?;
+            Ok(LaunchPlan::InstalledService(exe.to_path_buf()))
+        }
+        // Starting or restarting executes the registered image as SYSTEM. Never
+        // elevate the user-writable installed service binary; launch the current
+        // exe (verified before UAC) to migrate first, then perform the action.
+        ServiceAction::Start | ServiceAction::Restart => Ok(LaunchPlan::MigrateThenAct),
+        ServiceAction::Install => Ok(LaunchPlan::InstallCurrent),
     }
 }
 
@@ -798,6 +810,12 @@ pub fn run_elevated_action(action: ServiceAction, args: &[String]) -> ActionRepo
     let migrate_first = matches!(plan, LaunchPlan::MigrateThenAct);
     let launch_exe = match plan {
         LaunchPlan::InstalledService(exe) => exe,
+        LaunchPlan::CurrentExeDirect => match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(e) => {
+                return simple_failed(action, ui_i18n::action_helper_launch_failed(&e.to_string()))
+            }
+        },
         LaunchPlan::InstallCurrent | LaunchPlan::MigrateThenAct => {
             let exe = match std::env::current_exe() {
                 Ok(exe) => exe,
@@ -1061,39 +1079,167 @@ mod tests {
     }
 
     #[test]
-    fn install_and_migration_launch_plans_never_elevate_a_writable_service_binary() {
+    fn launch_plan_table_for_every_action_and_service_location() {
         let protected = PathBuf::from(r"C:\Program Files\Bosphorus\bosphorus.exe");
         let writable = PathBuf::from(r"C:\dist\bosphorus.exe");
-        assert_eq!(
-            launch_plan_for(
+
+        // (action, installed, protected?, expected plan)
+        let protected_plan = LaunchPlan::InstalledService(protected.clone());
+        let cases: &[(ServiceAction, bool, bool, Option<LaunchPlan>)] = &[
+            (
                 ServiceAction::Install,
-                &ScmState::Running,
-                Some(&writable),
-                false
-            )
-            .unwrap(),
-            LaunchPlan::InstallCurrent
-        );
-        for action in [
-            ServiceAction::Uninstall,
-            ServiceAction::Start,
-            ServiceAction::Stop,
-            ServiceAction::Restart,
-        ] {
-            assert_eq!(
-                launch_plan_for(action, &ScmState::Running, Some(&writable), false).unwrap(),
-                LaunchPlan::MigrateThenAct,
-                "{action:?}"
-            );
-            assert_eq!(
-                launch_plan_for(action, &ScmState::Running, Some(&protected), true).unwrap(),
-                LaunchPlan::InstalledService(protected.clone()),
-                "{action:?}"
-            );
+                false,
+                false,
+                Some(LaunchPlan::InstallCurrent),
+            ),
+            (
+                ServiceAction::Install,
+                true,
+                false,
+                Some(LaunchPlan::InstallCurrent),
+            ),
+            (
+                ServiceAction::Install,
+                true,
+                true,
+                Some(LaunchPlan::InstallCurrent),
+            ),
+            (
+                ServiceAction::Start,
+                true,
+                false,
+                Some(LaunchPlan::MigrateThenAct),
+            ),
+            (
+                ServiceAction::Restart,
+                true,
+                false,
+                Some(LaunchPlan::MigrateThenAct),
+            ),
+            (
+                ServiceAction::Stop,
+                true,
+                false,
+                Some(LaunchPlan::CurrentExeDirect),
+            ),
+            (
+                ServiceAction::Uninstall,
+                true,
+                false,
+                Some(LaunchPlan::CurrentExeDirect),
+            ),
+            (
+                ServiceAction::Start,
+                true,
+                true,
+                Some(protected_plan.clone()),
+            ),
+            (
+                ServiceAction::Restart,
+                true,
+                true,
+                Some(protected_plan.clone()),
+            ),
+            (
+                ServiceAction::Stop,
+                true,
+                true,
+                Some(LaunchPlan::CurrentExeDirect),
+            ),
+            (
+                ServiceAction::Uninstall,
+                true,
+                true,
+                Some(LaunchPlan::CurrentExeDirect),
+            ),
+            (ServiceAction::Start, false, false, None),
+            (ServiceAction::Restart, false, false, None),
+            (ServiceAction::Stop, false, false, None),
+            (ServiceAction::Uninstall, false, false, None),
+        ];
+
+        for (action, installed, protected_exe, expected) in cases {
+            let state = if *installed {
+                ScmState::Running
+            } else {
+                ScmState::NotInstalled
+            };
+            let exe = if *installed {
+                Some(if *protected_exe {
+                    protected.as_path()
+                } else {
+                    writable.as_path()
+                })
+            } else {
+                None
+            };
+            let got = launch_plan_for(*action, &state, exe, *protected_exe);
+            match expected {
+                Some(plan) => assert_eq!(
+                    &got.unwrap(),
+                    plan,
+                    "{action:?} installed={installed} protected={protected_exe}"
+                ),
+                None => assert!(got.is_err(), "{action:?} not installed should fail"),
+            }
         }
-        assert!(
-            launch_plan_for(ServiceAction::Start, &ScmState::NotInstalled, None, false).is_err()
+
+        // Only start and restart ever trigger migration.
+        for action in [
+            ServiceAction::Install,
+            ServiceAction::Stop,
+            ServiceAction::Uninstall,
+        ] {
+            assert!(!action_requires_migration(action), "{action:?}");
+        }
+        for action in [ServiceAction::Start, ServiceAction::Restart] {
+            assert!(action_requires_migration(action), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn merged_migration_report_keeps_the_visible_migrate_step_and_status() {
+        let _guard = crate::i18n::lock_lang();
+        crate::i18n::set(Lang::Tr);
+        let migration = ActionReport {
+            action: ui_i18n::t(UiMsg::ActionInstallTitle).to_string(),
+            outcome: ActionOutcome::Success,
+            summary: ui_i18n::t(UiMsg::ActionInstallSuccess).to_string(),
+            steps: vec![
+                Step::new(
+                    ui_i18n::t(UiMsg::ActionStepMigrateService).to_string(),
+                    StepStatus::Ok,
+                ),
+                Step::new(
+                    ui_i18n::t(UiMsg::ActionStepStartService).to_string(),
+                    StepStatus::Ok,
+                ),
+            ],
+            details: vec![],
+            notes: vec![],
+        };
+        let action = sample_report(ServiceAction::Start, ActionOutcome::Success);
+        let merged = merge_migration_report(ServiceAction::Start, migration, action);
+        assert_eq!(merged.action, ui_i18n::t(UiMsg::ActionStartTitle));
+        assert_eq!(
+            merged.steps[0].label,
+            ui_i18n::t(UiMsg::ActionStepMigrateService)
         );
+        assert_eq!(merged.steps[0].status, StepStatus::Ok);
+
+        let failed_migration = ActionReport {
+            action: ui_i18n::t(UiMsg::ActionInstallTitle).to_string(),
+            outcome: ActionOutcome::Failed,
+            summary: "migration failed".into(),
+            steps: vec![Step::new(
+                ui_i18n::t(UiMsg::ActionStepMigrateService).to_string(),
+                StepStatus::Failed,
+            )],
+            details: vec![],
+            notes: vec![],
+        };
+        assert_eq!(failed_migration.steps[0].status, StepStatus::Failed);
+        crate::i18n::set(Lang::En);
     }
 
     #[test]
