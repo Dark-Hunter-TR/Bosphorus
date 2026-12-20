@@ -731,9 +731,9 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, ActionStepMigrateService) => "Migrate service to protected install location",
         (Tr, ActionStepMigrateService) => "Hizmeti korumalı kurulum konumuna taşı",
         (En, ActionStepUpdateService) => "Update service files in place",
-        (Tr, ActionStepUpdateService) => "Hizmet dosyalarını yerinde güncelle",
+        (Tr, ActionStepUpdateService) => "Hizmet dosyalarını güncelle",
         (En, ActionStepResetDriver) => "Reset WinDivert driver registration",
-        (Tr, ActionStepResetDriver) => "WinDivert sürücü kaydını sıfırla",
+        (Tr, ActionStepResetDriver) => "WinDivert sürücü kaydını yeniden oluştur",
         (En, ActionStepVerifyDriverPath) => "Verify WinDivert driver path",
         (Tr, ActionStepVerifyDriverPath) => "WinDivert sürücü yolunu doğrula",
         (En, ActionDetailInstallPath) => "Install path",
@@ -1596,10 +1596,10 @@ pub fn action_driver_reset_blocked(path: &str, detail: &str) -> String {
     let detail = sanitize_line(detail);
     match get() {
         Lang::En => format!(
-            "WinDivert driver registration could not be reset (another process may be using it): {path} ({detail})"
+            "WinDivert driver registration could not be recreated (other tools using WinDivert may be blocking it): {path} ({detail})"
         ),
         Lang::Tr => format!(
-            "WinDivert sürücü kaydı sıfırlanamadı (başka bir süreç kullanıyor olabilir): {path} ({detail})"
+            "WinDivert sürücü kaydı yeniden oluşturulamadı (WinDivert kullanan diğer araçlar engelliyor olabilir): {path} ({detail})"
         ),
     }
 }
@@ -1607,8 +1607,8 @@ pub fn action_driver_reset_blocked(path: &str, detail: &str) -> String {
 pub fn action_driver_reset_failed(detail: &str) -> String {
     let detail = sanitize_line(detail);
     match get() {
-        Lang::En => format!("WinDivert driver registration could not be reset: {detail}"),
-        Lang::Tr => format!("WinDivert sürücü kaydı sıfırlanamadı: {detail}"),
+        Lang::En => format!("WinDivert driver registration could not be recreated: {detail}"),
+        Lang::Tr => format!("WinDivert sürücü kaydı yeniden oluşturulamadı: {detail}"),
     }
 }
 
@@ -1617,10 +1617,10 @@ pub fn action_driver_path_outside_protected(path: &str, expected: &str) -> Strin
     let expected = sanitize_line(expected);
     match get() {
         Lang::En => format!(
-            "WinDivert driver path is outside the protected install location: {path} (expected {expected}). Stop other WinDivert applications and run `service install` again."
+            "WinDivert driver path is outside the protected install folder: {path} (expected {expected}). Stop other WinDivert applications and run `service install` again with administrator permission."
         ),
         Lang::Tr => format!(
-            "WinDivert sürücü yolu korumalı kurulum konumunun dışında: {path} (beklenen {expected}). Diğer WinDivert uygulamalarını durdurup `service install` komutunu yeniden çalıştırın."
+            "WinDivert sürücü yolu korumalı kurulum klasörünün dışında: {path} (beklenen {expected}). Diğer WinDivert uygulamalarını durdurup `service install` komutunu yönetici izniyle yeniden çalıştırın."
         ),
     }
 }
@@ -1989,7 +1989,7 @@ mod tests {
         );
         assert_eq!(
             text(Lang::Tr, Msg::ActionStepResetDriver),
-            "WinDivert sürücü kaydını sıfırla"
+            "WinDivert sürücü kaydını yeniden oluştur"
         );
         assert_eq!(
             text(Lang::Tr, Msg::ActionStepVerifyDriverPath),
@@ -1997,14 +1997,21 @@ mod tests {
         );
         assert_eq!(
             text(Lang::Tr, Msg::ActionStepUpdateService),
-            "Hizmet dosyalarını yerinde güncelle"
+            "Hizmet dosyalarını güncelle"
         );
         assert_eq!(
             with_test_lang(Lang::Tr, || action_driver_path_outside_protected(
                 "C:\\dist\\WinDivert64.sys",
                 "C:\\Program Files\\Bosphorus\\WinDivert64.sys"
             )),
-            "WinDivert sürücü yolu korumalı kurulum konumunun dışında: C:\\dist\\WinDivert64.sys (beklenen C:\\Program Files\\Bosphorus\\WinDivert64.sys). Diğer WinDivert uygulamalarını durdurup `service install` komutunu yeniden çalıştırın."
+            "WinDivert sürücü yolu korumalı kurulum klasörünün dışında: C:\\dist\\WinDivert64.sys (beklenen C:\\Program Files\\Bosphorus\\WinDivert64.sys). Diğer WinDivert uygulamalarını durdurup `service install` komutunu yönetici izniyle yeniden çalıştırın."
+        );
+        assert_eq!(
+            with_test_lang(Lang::Tr, || action_driver_reset_blocked(
+                "C:\\dist\\WinDivert64.sys",
+                "stop timed out"
+            )),
+            "WinDivert sürücü kaydı yeniden oluşturulamadı (WinDivert kullanan diğer araçlar engelliyor olabilir): C:\\dist\\WinDivert64.sys (stop timed out)"
         );
     }
 
