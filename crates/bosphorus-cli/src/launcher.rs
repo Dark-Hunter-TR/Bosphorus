@@ -482,8 +482,7 @@ fn run_inline(item: MenuItem) {
             pause();
         }
         MenuItem::CheckFilters => {
-            let _ = crate::engine_cmd::check_filters();
-            pause();
+            let _ = crate::engine_cmd::check_filters(&[]);
         }
         MenuItem::ProfileInfo => {
             if let Err(e) = crate::tui_cmd::run(&["tui".to_string()]) {

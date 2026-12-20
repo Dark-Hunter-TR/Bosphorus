@@ -5,13 +5,19 @@
 //! allowlist is only for technical constants (key names, protocol tokens, ...)
 //! that are not prose.
 
-const MIGRATED_SURFACES: &[(&str, &str)] = &[(
-    "bosphorus-ui/src/about_screen.rs",
-    include_str!("../src/about_screen.rs"),
-)];
+const MIGRATED_SURFACES: &[(&str, &str)] = &[
+    (
+        "bosphorus-ui/src/about_screen.rs",
+        include_str!("../src/about_screen.rs"),
+    ),
+    (
+        "bosphorus-ui/src/filter_check_screen.rs",
+        include_str!("../src/filter_check_screen.rs"),
+    ),
+];
 
 /// Non-prose technical constants allowed in migrated surface source files.
-const ALLOWED_TECHNICAL_LITERALS: &[&str] = &["q / Esc"];
+const ALLOWED_TECHNICAL_LITERALS: &[&str] = &["d"];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Literal {
@@ -214,7 +220,11 @@ fn migrated_surfaces_have_no_user_facing_literals_outside_catalog() {
 fn guard_rejects_unknown_literals_and_allows_technical_constants() {
     let rejected = literal_violations("sample.rs", r#"let x = "hardcoded prose";"#);
     assert_eq!(rejected, vec!["sample.rs:1: \"hardcoded prose\""]);
-    assert!(literal_violations("sample.rs", r#"let x = "q / Esc";"#).is_empty());
+    assert!(literal_violations("sample.rs", r#"let x = "d";"#).is_empty());
+    assert_eq!(
+        literal_violations("sample.rs", r#"let x = "q / Esc";"#),
+        vec!["sample.rs:1: \"q / Esc\""]
+    );
 }
 
 #[test]

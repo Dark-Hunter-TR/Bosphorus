@@ -2,6 +2,7 @@
 //!   `--check-filters`  build + compile-check filter strings (no elevation)
 //!   `--engine [--secs N]`  run the core engine passthrough over WinDivert
 
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +14,16 @@ use bosphorus_core::strategy::{
 };
 use bosphorus_core::{filter, Engine, EvasionConfig, NetKeyFn, ProfilePaths, StopFlag};
 use bosphorus_divert::{compile_filter, DivertError, Layer, OpenFlags, Param, WinDivertHandle};
+use bosphorus_ui::filter_check_screen::{
+    FilterCheckCase, FilterCheckEntry, FilterCheckReport, FilterCheckScreen,
+};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
 
 use crate::divert_backend::{WinDivertSink, WinDivertSource};
 
@@ -490,55 +501,73 @@ fn demo_rst(sport: u16) -> Vec<u8> {
     p
 }
 
-pub fn check_filters() -> anyhow::Result<()> {
-    let mut any_err = false;
+fn compile_error_text(pos: u32, msg: &str) -> String {
+    let mut out = pos.to_string();
+    out.push(' ');
+    out.push_str(msg);
+    out
+}
 
-    for (label, cfg) in [
-        ("default", EvasionConfig::default()),
+/// Build and compile-check every filter configuration without printing.
+pub(crate) fn collect_filter_checks() -> FilterCheckReport {
+    let mut entries = Vec::new();
+
+    for (case, cfg) in [
+        (FilterCheckCase::Default, EvasionConfig::default()),
         // Every shipped filter string gets checked, not just the ones today's
         // defaults happen to build.
         (
-            "dns=auto",
+            FilterCheckCase::DnsAuto,
             EvasionConfig {
                 dns: DnsPolicy::Auto,
                 ..Default::default()
             },
         ),
         (
-            "quic=off",
+            FilterCheckCase::QuicOff,
             EvasionConfig {
                 quic: QuicPolicy::Off,
                 ..Default::default()
             },
         ),
         (
-            "quic=all",
+            FilterCheckCase::QuicAll,
             EvasionConfig {
                 quic: QuicPolicy::All,
                 ..Default::default()
             },
         ),
     ] {
-        let f = filter::build(&cfg).map_err(|e| anyhow::anyhow!("build ({label}): {e}"))?;
-        println!("[{label}] main:");
-        println!("  {}", f.main.to_string_lossy());
-        match compile_filter(&f.main, Layer::Network) {
-            Ok(()) => println!("  -> WinDivertHelperCompileFilter: OK"),
+        let f = match filter::build(&cfg) {
+            Ok(f) => f,
             Err(e) => {
-                any_err = true;
-                println!("  -> REJECTED at pos {}: {}", e.pos, e.msg);
+                entries.push(FilterCheckEntry::failed(case, e.to_string()));
+                continue;
             }
+        };
+        let raw_main = f.main.to_string_lossy().into_owned();
+        match compile_filter(&f.main, Layer::Network) {
+            Ok(()) => entries.push(FilterCheckEntry::passed(case).with_raw_filter(raw_main)),
+            Err(e) => entries.push(
+                FilterCheckEntry::failed(case, compile_error_text(e.pos, &e.msg))
+                    .with_raw_filter(raw_main),
+            ),
         }
         if let Some(q) = &f.quic_drop {
+            let raw_drop = q.to_string_lossy().into_owned();
             match compile_filter(q, Layer::Network) {
-                Ok(()) => println!("  quic-drop -> OK"),
-                Err(e) => {
-                    any_err = true;
-                    println!("  quic-drop -> REJECTED at pos {}: {}", e.pos, e.msg);
-                }
+                Ok(()) => entries.push(
+                    FilterCheckEntry::passed(FilterCheckCase::QuicDrop).with_raw_filter(raw_drop),
+                ),
+                Err(e) => entries.push(
+                    FilterCheckEntry::failed(
+                        FilterCheckCase::QuicDrop,
+                        compile_error_text(e.pos, &e.msg),
+                    )
+                    .with_raw_filter(raw_drop),
+                ),
             }
         }
-        println!();
     }
 
     let dns_cfg = EvasionConfig {
@@ -546,18 +575,165 @@ pub fn check_filters() -> anyhow::Result<()> {
         ..Default::default()
     };
     match filter::build(&dns_cfg) {
-        Ok(_) => {
-            any_err = true;
-            println!("[dns-upstream] -> unexpectedly accepted");
-        }
-        Err(e) => println!("[dns-upstream] correctly rejected: {e}"),
+        Ok(_) => entries.push(FilterCheckEntry {
+            case: FilterCheckCase::InvalidDnsUpstream,
+            passed: false,
+            raw_filter: None,
+            raw_error: None,
+        }),
+        Err(e) => entries.push(
+            FilterCheckEntry::passed(FilterCheckCase::InvalidDnsUpstream)
+                .with_raw_error(e.to_string()),
+        ),
     }
 
-    if any_err {
-        anyhow::bail!("one or more filters rejected by WinDivert");
+    FilterCheckReport { entries }
+}
+
+fn filter_check_result(report: &FilterCheckReport) -> anyhow::Result<()> {
+    if report.all_passed() {
+        Ok(())
+    } else {
+        anyhow::bail!(
+            "{}",
+            crate::i18n::t(crate::i18n::Msg::FilterCheckSomeRejected)
+        )
     }
-    println!("all filters accepted.");
-    Ok(())
+}
+
+struct FilterCheckTermGuard;
+
+impl FilterCheckTermGuard {
+    fn enter() -> anyhow::Result<Self> {
+        enable_raw_mode()?;
+        if let Err(e) = execute!(io::stdout(), EnterAlternateScreen) {
+            let _ = disable_raw_mode();
+            return Err(e.into());
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for FilterCheckTermGuard {
+    fn drop(&mut self) {
+        let mut stdout = io::stdout();
+        let _ = execute!(stdout, LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+    }
+}
+
+fn run_filter_check_interactive(screen: &mut FilterCheckScreen, ascii: bool) -> anyhow::Result<()> {
+    let guard = FilterCheckTermGuard::enter()?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+    let result = (|| -> anyhow::Result<()> {
+        loop {
+            let mut width = 0u16;
+            let mut height = 0u16;
+            terminal.draw(|frame| {
+                let area = frame.area();
+                width = area.width;
+                height = area.height;
+                screen.render(frame, area, ascii);
+            })?;
+            let max_scroll = if screen.show_details {
+                screen.max_detail_scroll(width, height)
+            } else {
+                0
+            };
+            if screen.scroll > max_scroll {
+                screen.scroll = max_scroll;
+            }
+            if event::poll(Duration::from_millis(100))? {
+                match event::read()? {
+                    Event::Key(key) if key.kind != KeyEventKind::Release => {
+                        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                        if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
+                            break;
+                        }
+                        if screen.show_details {
+                            match key.code {
+                                KeyCode::Char('q')
+                                | KeyCode::Char('Q')
+                                | KeyCode::Esc
+                                | KeyCode::Enter => break,
+                                KeyCode::Char('d') | KeyCode::Char('D') => {
+                                    screen.show_details = false;
+                                    screen.scroll = 0;
+                                }
+                                KeyCode::Up | KeyCode::Char('k') => {
+                                    screen.scroll = screen.scroll.saturating_sub(1);
+                                }
+                                KeyCode::Down | KeyCode::Char('j') => {
+                                    screen.scroll = screen.scroll.saturating_add(1);
+                                }
+                                KeyCode::PageUp => {
+                                    screen.scroll = screen.scroll.saturating_sub(
+                                        FilterCheckScreen::detail_visible_rows(height),
+                                    );
+                                }
+                                KeyCode::PageDown => {
+                                    screen.scroll = screen.scroll.saturating_add(
+                                        FilterCheckScreen::detail_visible_rows(height),
+                                    );
+                                }
+                                KeyCode::Home | KeyCode::Char('g') => screen.scroll = 0,
+                                KeyCode::End | KeyCode::Char('G') => screen.scroll = max_scroll,
+                                _ => {}
+                            }
+                        } else {
+                            match key.code {
+                                KeyCode::Char('q')
+                                | KeyCode::Char('Q')
+                                | KeyCode::Esc
+                                | KeyCode::Enter => break,
+                                KeyCode::Char('d') | KeyCode::Char('D') => {
+                                    screen.show_details = true;
+                                    screen.scroll = 0;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Event::Resize(_, _) => {}
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    })();
+    drop(guard);
+    result
+}
+
+pub fn check_filters(args: &[String]) -> anyhow::Result<()> {
+    let verbose = args.iter().any(|a| a == "--verbose");
+    let plain = args.iter().any(|a| a == "--plain")
+        || std::env::var_os("BOSPHORUS_PLAIN").is_some()
+        || std::env::var("TERM")
+            .map(|t| t.eq_ignore_ascii_case("dumb"))
+            .unwrap_or(false)
+        || !io::stdout().is_terminal()
+        || !io::stdin().is_terminal();
+    let ascii =
+        args.iter().any(|a| a == "--ascii") || std::env::var_os("BOSPHORUS_ASCII").is_some();
+    let report = collect_filter_checks();
+    let result = filter_check_result(&report);
+    let mut screen = FilterCheckScreen::new(report).with_details(verbose);
+
+    if plain {
+        for line in screen.plain_lines(verbose) {
+            println!("{line}");
+        }
+        return result;
+    }
+
+    if run_filter_check_interactive(&mut screen, ascii).is_err() {
+        for line in screen.plain_lines(verbose) {
+            println!("{line}");
+        }
+    }
+    result
 }
 
 fn init_tracing() {
@@ -978,6 +1154,48 @@ mod tests {
     }
     fn usr() -> PathBuf {
         PathBuf::from(r"C:\Users\me\AppData\Local\Bosphorus\profiles")
+    }
+
+    #[test]
+    fn filter_check_result_maps_failures_to_error_for_exit_code() {
+        let _guard = crate::i18n::lock_lang();
+        crate::i18n::set(crate::i18n::Lang::En);
+        let mut report = FilterCheckReport {
+            entries: vec![FilterCheckEntry::passed(FilterCheckCase::Default)],
+        };
+        assert!(filter_check_result(&report).is_ok());
+        report.entries[0].passed = false;
+        let err = filter_check_result(&report).unwrap_err().to_string();
+        assert_eq!(err, "WinDivert rejected one or more filters.");
+
+        crate::i18n::set(crate::i18n::Lang::Tr);
+        let err = filter_check_result(&report).unwrap_err().to_string();
+        assert_eq!(err, "WinDivert bir veya daha fazla filtreyi reddetti.");
+        crate::i18n::set(crate::i18n::Lang::En);
+    }
+
+    #[test]
+    fn collected_filter_report_has_named_steps_and_passes() {
+        let report = collect_filter_checks();
+        assert!(report.all_passed(), "{report:?}");
+        let cases: Vec<FilterCheckCase> = report.entries.iter().map(|e| e.case).collect();
+        assert_eq!(
+            cases,
+            vec![
+                FilterCheckCase::Default,
+                FilterCheckCase::DnsAuto,
+                FilterCheckCase::QuicOff,
+                FilterCheckCase::QuicAll,
+                FilterCheckCase::QuicDrop,
+                FilterCheckCase::InvalidDnsUpstream,
+            ]
+        );
+        assert!(report.entries[0].raw_filter.is_some());
+        assert!(report
+            .entries
+            .last()
+            .and_then(|entry| entry.raw_error.as_deref())
+            .is_some_and(|error| error.contains("dns_upstream")));
     }
 
     #[test]

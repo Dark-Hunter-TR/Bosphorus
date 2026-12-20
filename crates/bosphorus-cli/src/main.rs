@@ -261,7 +261,7 @@ fn main() -> anyhow::Result<()> {
         Some("--selftest") => finish(selftest::run_all()),
         Some("--selftest-m7") => selftest_m7::run(),
         Some("--passthru") => passthru::run(secs),
-        Some("--check-filters") => engine_cmd::check_filters(),
+        Some("--check-filters") => engine_cmd::check_filters(&args),
         Some("--discovery-demo") => engine_cmd::discovery_demo(args.iter().any(|a| a == "--fresh")),
         Some("--mem-bench") => {
             let n = value_after(&args, "--mem-bench")

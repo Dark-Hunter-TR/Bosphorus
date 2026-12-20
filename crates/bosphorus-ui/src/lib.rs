@@ -7,6 +7,7 @@ pub mod about_screen;
 pub mod action_report;
 pub mod components;
 pub mod event_ring;
+pub mod filter_check_screen;
 pub mod i18n;
 pub mod ipc;
 pub mod isp_lookup;
