@@ -2220,7 +2220,7 @@ mod tests {
         assert_eq!(
             en_empty.lines().collect::<Vec<_>>(),
             vec![
-                "BOSPHORUS core 1.2.1  [connecting]",
+                format!("BOSPHORUS core {}  [connecting]", bosphorus_core::VERSION),
                 sep,
                 "",
                 "No ISP profiles found. No sites learned yet.",
@@ -2232,7 +2232,7 @@ mod tests {
         assert_eq!(
             tr_empty.lines().collect::<Vec<_>>(),
             vec![
-                "BOSPHORUS çekirdek 1.2.1  [bağlanıyor]",
+                format!("BOSPHORUS çekirdek {}  [bağlanıyor]", bosphorus_core::VERSION),
                 sep,
                 "",
                 "İSS profili bulunamadı. Henüz alan adı öğrenilmedi.",
@@ -2252,7 +2252,7 @@ mod tests {
         assert_eq!(
             en.lines().collect::<Vec<_>>(),
             vec![
-                "BOSPHORUS core 1.2.1  [live service]",
+                format!("BOSPHORUS core {}  [live service]", bosphorus_core::VERSION),
                 sep,
                 "",
                 "ISPs / networks:",
@@ -2273,7 +2273,7 @@ mod tests {
         assert_eq!(
             tr.lines().collect::<Vec<_>>(),
             vec![
-                "BOSPHORUS çekirdek 1.2.1  [canlı hizmet]",
+                format!("BOSPHORUS çekirdek {}  [canlı hizmet]", bosphorus_core::VERSION),
                 sep,
                 "",
                 "İSS'ler / ağlar:",
@@ -2311,7 +2311,7 @@ mod tests {
         assert_eq!(
             en.lines().collect::<Vec<_>>(),
             vec![
-                "BOSPHORUS core 1.2.1  [saved profiles]",
+                format!("BOSPHORUS core {}  [saved profiles]", bosphorus_core::VERSION),
                 sep,
                 "NOTICE: No live engine found. Showing saved profiles from accessible stores.",
                 "",
@@ -2333,7 +2333,7 @@ mod tests {
         assert_eq!(
             tr.lines().collect::<Vec<_>>(),
             vec![
-                "BOSPHORUS çekirdek 1.2.1  [kayıtlı profiller]",
+                format!("BOSPHORUS çekirdek {}  [kayıtlı profiller]", bosphorus_core::VERSION),
                 sep,
                 "BİLDİRİM: Çalışan motor bulunamadı. Erişilebilir depolardaki kayıtlı profiller gösteriliyor.",
                 "",
