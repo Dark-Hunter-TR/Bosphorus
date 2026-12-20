@@ -19,6 +19,9 @@ use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 
 use bosphorus_ui::about_screen::{AboutInfo, AboutLogs, AboutScreen};
+use bosphorus_ui::launcher_inline;
+use bosphorus_ui::launcher_menu::{self, MenuItem, MenuModel};
+use bosphorus_ui::wait_policy::{wait_for_enter, WaitPolicy};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -33,8 +36,7 @@ use windows::Win32::System::Console::GetConsoleProcessList;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MESSAGEBOX_STYLE,
-    SW_HIDE, SW_SHOWNORMAL,
+    MessageBoxW, MB_ICONWARNING, MB_OK, MESSAGEBOX_STYLE, SW_HIDE, SW_SHOWNORMAL,
 };
 
 use crate::i18n::{self, Msg};
@@ -71,41 +73,6 @@ pub fn decide(double_click: bool) -> Screen {
     }
 }
 
-/// A row in the menu. Split by how it's handled:
-///   * "exit" rows end the menu and `run()` acts on them (possibly elevating);
-///   * "inline" rows run inside the menu loop and return to it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuItem {
-    // exit rows
-    RunOnce,
-    SelfTest,
-    InstallService,
-    UninstallService,
-    Quit,
-    // inline rows
-    ShowStatus,
-    CheckFilters,
-    ProfileInfo,
-    OpenDataFolder,
-    About,
-    ToggleLang,
-}
-
-impl MenuItem {
-    /// Inline rows are handled without leaving the menu.
-    fn is_inline(self) -> bool {
-        matches!(
-            self,
-            MenuItem::ShowStatus
-                | MenuItem::CheckFilters
-                | MenuItem::ProfileInfo
-                | MenuItem::OpenDataFolder
-                | MenuItem::About
-                | MenuItem::ToggleLang
-        )
-    }
-}
-
 /// What the user picked to leave the menu with. Inline rows (status,
 /// check-filters, profile, folder, about, language) never produce one — they
 /// run inside the menu loop.
@@ -131,56 +98,6 @@ pub enum ResolvedAction {
     UninstallHere,
     ElevateAndUninstall,
     Exit,
-}
-
-/// The menu contents + cursor. `items_for` is the whole "installed vs not"
-/// branch; keeping it a pure function is what makes it testable.
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct MenuModel {
-    pub items: Vec<MenuItem>,
-    pub cursor: usize,
-}
-
-#[allow(dead_code)]
-impl MenuModel {
-    pub fn new(installed: bool) -> Self {
-        Self {
-            items: Self::items_for(installed),
-            cursor: 0,
-        }
-    }
-
-    pub fn items_for(installed: bool) -> Vec<MenuItem> {
-        let mut v = vec![
-            MenuItem::RunOnce,
-            MenuItem::CheckFilters,
-            MenuItem::SelfTest,
-        ];
-        if installed {
-            v.push(MenuItem::ShowStatus);
-            v.push(MenuItem::UninstallService);
-        } else {
-            v.push(MenuItem::InstallService);
-        }
-        v.push(MenuItem::ProfileInfo);
-        v.push(MenuItem::OpenDataFolder);
-        v.push(MenuItem::About);
-        v.push(MenuItem::ToggleLang);
-        v.push(MenuItem::Quit);
-        v
-    }
-
-    pub fn up(&mut self) {
-        let n = self.items.len();
-        self.cursor = (self.cursor + n - 1) % n;
-    }
-    pub fn down(&mut self) {
-        self.cursor = (self.cursor + 1) % self.items.len();
-    }
-    pub fn selected(&self) -> MenuItem {
-        self.items[self.cursor]
-    }
 }
 
 /// The elevate-vs-run-here fork. Every "install/uninstall/run" needs
@@ -241,32 +158,85 @@ pub fn elevated_selftest_args(lang: i18n::Lang) -> Vec<OsString> {
 //  Entry point
 // --------------------------------------------------------------------------- //
 
-pub fn run() -> anyhow::Result<()> {
-    match decide(is_double_click()) {
-        Screen::Usage => {
-            crate::usage();
-            std::process::exit(2);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LauncherMode {
+    Tui,
+    Plain,
+}
+
+pub fn select_mode(
+    plain_arg: bool,
+    env_plain: bool,
+    stdout_is_terminal: bool,
+    stdin_is_terminal: bool,
+) -> LauncherMode {
+    if plain_arg || env_plain || !stdout_is_terminal || !stdin_is_terminal {
+        LauncherMode::Plain
+    } else {
+        LauncherMode::Tui
+    }
+}
+
+fn env_plain_requested() -> bool {
+    std::env::var_os("BOSPHORUS_PLAIN").is_some()
+        || std::env::var("TERM")
+            .map(|t| t.eq_ignore_ascii_case("dumb"))
+            .unwrap_or(false)
+}
+
+fn wait_policy(window_would_close: bool) -> WaitPolicy {
+    WaitPolicy::new(
+        io::stdout().is_terminal(),
+        io::stdin().is_terminal(),
+        window_would_close,
+    )
+}
+
+fn pause_if_needed(window_would_close: bool) {
+    let _ = wait_for_enter(wait_policy(window_would_close), i18n::t(Msg::TuiPressKey));
+}
+
+pub fn run(args: &[String]) -> anyhow::Result<()> {
+    let plain_arg = args.iter().any(|a| a == "--plain");
+    let env_plain = env_plain_requested();
+    if !plain_arg && !env_plain {
+        match decide(is_double_click()) {
+            Screen::Usage => {
+                crate::usage();
+                std::process::exit(2);
+            }
+            Screen::Tui => {}
         }
-        Screen::Tui => {}
     }
 
     let installed = crate::service::is_installed();
     let elevated = is_elevated();
+    let mode = select_mode(
+        plain_arg,
+        env_plain,
+        io::stdout().is_terminal(),
+        io::stdin().is_terminal(),
+    );
+    let plain = mode == LauncherMode::Plain;
+    let choice = match mode {
+        LauncherMode::Plain => plain_menu(installed, elevated),
+        LauncherMode::Tui => tui_menu(installed, elevated),
+    };
 
     // NB: unlike 4b we do NOT FreeConsole() — the TUI lives in this console.
-    match dispatch_choice(tui_menu(installed, elevated), elevated) {
+    match dispatch_choice(choice, elevated) {
         ResolvedAction::Exit => Ok(()),
 
         ResolvedAction::RunEngineHere => {
             let res = crate::engine_cmd::run_engine(crate::engine_cmd::EngineOpts::default());
-            pause();
+            pause_if_needed(is_double_click());
             res
         }
         ResolvedAction::ElevateAndRun => elevate(elevated_run_args(i18n::get()), false),
 
         ResolvedAction::RunSelfTestHere => {
             let res = crate::selftest::run_all();
-            pause();
+            pause_if_needed(is_double_click());
             res
         }
         ResolvedAction::ElevateAndSelfTest => elevate(elevated_selftest_args(i18n::get()), false),
@@ -276,7 +246,7 @@ pub fn run() -> anyhow::Result<()> {
                 crate::service::actions::ServiceAction::Install,
                 &action_args("install", i18n::get()),
             );
-            show_action_report(&report);
+            show_action_report(&report, plain);
             crate::service::actions::report_result(&report)
         }
         ResolvedAction::ElevateAndInstall => {
@@ -284,7 +254,7 @@ pub fn run() -> anyhow::Result<()> {
                 crate::service::actions::ServiceAction::Install,
                 &action_args("install", i18n::get()),
             );
-            show_action_report(&report);
+            show_action_report(&report, plain);
             crate::service::actions::report_result(&report)
         }
 
@@ -293,7 +263,7 @@ pub fn run() -> anyhow::Result<()> {
                 crate::service::actions::ServiceAction::Uninstall,
                 &action_args("uninstall", i18n::get()),
             );
-            show_action_report(&report);
+            show_action_report(&report, plain);
             crate::service::actions::report_result(&report)
         }
         ResolvedAction::ElevateAndUninstall => {
@@ -301,19 +271,19 @@ pub fn run() -> anyhow::Result<()> {
                 crate::service::actions::ServiceAction::Uninstall,
                 &action_args("uninstall", i18n::get()),
             );
-            show_action_report(&report);
+            show_action_report(&report, plain);
             crate::service::actions::report_result(&report)
         }
     }
 }
 
-fn show_action_report(report: &bosphorus_ui::action_report::ActionReport) {
-    let body = report.plain_lines().join("\n");
-    match report.outcome {
-        bosphorus_ui::action_report::ActionOutcome::Success
-        | bosphorus_ui::action_report::ActionOutcome::Warning => info_box(&body),
-        bosphorus_ui::action_report::ActionOutcome::Failed => error_box(&body),
-    }
+fn show_action_report(report: &bosphorus_ui::action_report::ActionReport, plain: bool) {
+    let args: Vec<String> = if plain {
+        vec!["--plain".to_string()]
+    } else {
+        Vec::new()
+    };
+    let _ = crate::service::actions::display_report(report, &args);
 }
 
 /// `ShellExecuteW "runas"` self re-spawn. `hidden` = the re-spawn shows its own
@@ -349,7 +319,7 @@ fn elevate(args: Vec<OsString>, hidden: bool) -> anyhow::Result<()> {
         Ok(())
     } else {
         println!("{}", i18n::launcher_elevate_cancelled());
-        pause();
+        pause_if_needed(is_double_click());
         Ok(())
     }
 }
@@ -405,12 +375,6 @@ fn toggle_lang() {
     });
 }
 
-fn pause() {
-    println!("\n{}", i18n::t(Msg::TuiPressKey));
-    let mut s = String::new();
-    let _ = std::io::stdin().read_line(&mut s);
-}
-
 // --------------------------------------------------------------------------- //
 //  The TUI itself (not unit-tested — terminal I/O, like the MessageBox helpers)
 // --------------------------------------------------------------------------- //
@@ -422,31 +386,10 @@ fn pause() {
 fn tui_menu(installed: bool, elevated: bool) -> LauncherChoice {
     loop {
         let model = MenuModel::new(installed);
-        let lang = i18n::get();
-        let subtitle = format!(
-            "{}  |  {}",
-            if installed {
-                i18n::t(Msg::TuiSvcInstalled)
-            } else {
-                i18n::t(Msg::TuiSvcNotInstalled)
-            },
-            match (lang, elevated) {
-                (i18n::Lang::Tr, true) => "Yonetici",
-                (i18n::Lang::Tr, false) => "Standart kullanici",
-                (i18n::Lang::En, true) => "Administrator",
-                (i18n::Lang::En, false) => "Standard user",
-            }
-        );
-        let rows: Vec<bosphorus_ui::tui::MenuRow> = model
-            .items
-            .iter()
-            .map(|item| bosphorus_ui::tui::MenuRow {
-                label: item_label(*item, lang),
-                hint: item_hint(*item, lang).to_string(),
-            })
-            .collect();
+        let rows = launcher_menu::menu_rows(&model);
         let ascii = std::env::var_os("BOSPHORUS_ASCII").is_some();
-        let title = format!("BOSPHORUS v{}", crate::VERSION);
+        let title = launcher_menu::title(crate::VERSION);
+        let subtitle = launcher_menu::subtitle(installed, elevated);
         let selection = match bosphorus_ui::tui::run_menu(&title, &subtitle, &rows, ascii) {
             Ok(Some(idx)) => idx,
             Ok(None) => return LauncherChoice::Quit,
@@ -458,7 +401,7 @@ fn tui_menu(installed: bool, elevated: bool) -> LauncherChoice {
             continue;
         }
         if item.is_inline() {
-            run_inline(item);
+            run_inline(item, false);
             continue;
         }
         return match item {
@@ -472,31 +415,60 @@ fn tui_menu(installed: bool, elevated: bool) -> LauncherChoice {
     }
 }
 
-/// Runs an inline menu row (its output goes to the normal screen; the caller
-/// has left raw mode). Every branch ends with a "press Enter" pause so the
-/// user can read it before the menu repaints.
-fn run_inline(item: MenuItem) {
+fn print_inline_lines(lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    println!();
+    for line in lines {
+        println!("  {line}");
+    }
+}
+
+/// Runs an inline menu row and returns to the menu. Inline screens handle
+/// their own selected output; no extra Enter pause is added.
+fn run_inline(item: MenuItem, plain: bool) {
     match item {
         MenuItem::ShowStatus => {
-            let _ = crate::service::status::run(&[]);
-            pause();
+            let args = if plain {
+                vec!["--plain".to_string()]
+            } else {
+                Vec::new()
+            };
+            if crate::service::status::run(&args).is_err() {
+                print_inline_lines(&launcher_inline::service_status_failure_lines());
+            }
         }
         MenuItem::CheckFilters => {
-            let _ = crate::engine_cmd::check_filters(&[]);
+            let args = if plain {
+                vec!["--plain".to_string()]
+            } else {
+                Vec::new()
+            };
+            let _ = crate::engine_cmd::check_filters(&args);
         }
         MenuItem::ProfileInfo => {
-            if let Err(e) = crate::tui_cmd::run(&["tui".to_string()]) {
-                println!("\n  {e}");
-                pause();
+            let args = if plain {
+                vec!["tui".to_string(), "--plain".to_string()]
+            } else {
+                vec!["tui".to_string()]
+            };
+            if crate::tui_cmd::run(&args).is_err() {
+                print_inline_lines(&launcher_inline::profile_viewer_failure_lines());
             }
         }
         MenuItem::OpenDataFolder => {
             let dir = current_data_dir();
-            let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-            println!("\n  {}", dir.display());
-            pause();
+            let opened = std::process::Command::new("explorer.exe")
+                .arg(&dir)
+                .spawn()
+                .is_ok();
+            print_inline_lines(&launcher_inline::data_folder_result_lines(
+                &dir.display().to_string(),
+                opened,
+            ));
         }
-        MenuItem::About => show_about(),
+        MenuItem::About => show_about(plain),
         _ => {}
     }
 }
@@ -675,11 +647,11 @@ fn render_about_interactive(screen: &AboutScreen, ascii: bool) -> anyhow::Result
     result
 }
 
-fn show_about() {
+fn show_about(plain: bool) {
     let installed = crate::service::is_installed();
     let screen = AboutScreen::new(about_info(installed));
     let ascii = std::env::var_os("BOSPHORUS_ASCII").is_some();
-    if !io::stdout().is_terminal() {
+    if plain || !io::stdout().is_terminal() {
         for line in screen.plain_lines() {
             println!("{line}");
         }
@@ -689,116 +661,49 @@ fn show_about() {
         for line in screen.plain_lines() {
             println!("{line}");
         }
-        pause();
     }
 }
 
-fn item_label(item: MenuItem, lang: i18n::Lang) -> String {
-    match item {
-        MenuItem::RunOnce => i18n::t(Msg::MenuRunOnce).to_string(),
-        MenuItem::SelfTest => i18n::t(Msg::MenuSelfTest).to_string(),
-        MenuItem::InstallService => i18n::t(Msg::MenuInstall).to_string(),
-        MenuItem::UninstallService => i18n::t(Msg::MenuUninstall).to_string(),
-        MenuItem::ShowStatus => i18n::t(Msg::MenuStatus).to_string(),
-        MenuItem::CheckFilters => i18n::t(Msg::MenuCheckFilters).to_string(),
-        MenuItem::ProfileInfo => i18n::t(Msg::MenuProfile).to_string(),
-        MenuItem::OpenDataFolder => i18n::t(Msg::MenuOpenFolder).to_string(),
-        MenuItem::About => i18n::t(Msg::MenuAbout).to_string(),
-        MenuItem::ToggleLang => format!(
-            "{}: {}",
-            i18n::t(Msg::MenuLanguage),
-            bosphorus_ui::i18n::uppercase(lang_code(lang))
-        ),
-        MenuItem::Quit => i18n::t(Msg::MenuQuit).to_string(),
-    }
-}
-
-fn item_hint(item: MenuItem, lang: i18n::Lang) -> &'static str {
-    match lang {
-        i18n::Lang::Tr => match item {
-            MenuItem::RunOnce => "Keşif motorunu bu pencerede çalıştırır; Ctrl+C ile durur.",
-            MenuItem::SelfTest => "WinDivert sürücüsünü ve paket yolunu güvenli test eder.",
-            MenuItem::InstallService => {
-                "Arka planda LocalSystem hizmeti olarak kurar; Windows ile başlar."
-            }
-            MenuItem::UninstallService => "Bosphorus hizmetini durdurur ve sistemden kaldırır.",
-            MenuItem::ShowStatus => "Hizmet durumunu ve son öğrenilen profili gösterir.",
-            MenuItem::CheckFilters => "Filtre dizgelerini WinDivert derleyicisiyle doğrular.",
-            MenuItem::ProfileInfo => "İSS'leri, alan adı sonuçlarını ve günlükleri görüntüler.",
-            MenuItem::OpenDataFolder => "Profil ve günlük klasörünü Explorer'da açar.",
-            MenuItem::About => "Sürüm, bileşenler ve veri yolları hakkında bilgi.",
-            MenuItem::ToggleLang => "Arayüz dilini değiştirir (EN / TR).",
-            MenuItem::Quit => "Menüden çıkar.",
-        },
-        i18n::Lang::En => match item {
-            MenuItem::RunOnce => "Run the discovery engine in this window; Ctrl+C stops it.",
-            MenuItem::SelfTest => "Safely test the WinDivert driver and packet path.",
-            MenuItem::InstallService => {
-                "Install as a background LocalSystem service that starts with Windows."
-            }
-            MenuItem::UninstallService => "Stop and remove the Bosphorus service.",
-            MenuItem::ShowStatus => "Show service state and the newest learned profile.",
-            MenuItem::CheckFilters => {
-                "Validate the WinDivert filter strings without Administrator."
-            }
-            MenuItem::ProfileInfo => {
-                "Open the ISP and profile viewer with per-site results and logs."
-            }
-            MenuItem::OpenDataFolder => "Open the profile and log folder in Explorer.",
-            MenuItem::About => "Version, components, and data paths.",
-            MenuItem::ToggleLang => "Switch the interface language (EN / TR).",
-            MenuItem::Quit => "Leave the launcher.",
-        },
-    }
-}
-
-/// VT-unavailable fallback: a numbered prompt. Rarely reached (VT processing
-/// has shipped in the Windows console since 2015).
+/// VT-unavailable / forced-plain fallback: a fully localized numbered prompt.
 fn plain_menu(installed: bool, elevated: bool) -> LauncherChoice {
     let model = MenuModel::new(installed);
-    println!("\n  BOSPHORUS v{}", crate::VERSION);
-    println!(
-        "  {}  ·  {}",
-        if installed {
-            i18n::t(Msg::TuiSvcInstalled)
-        } else {
-            i18n::t(Msg::TuiSvcNotInstalled)
-        },
-        if elevated {
-            "Administrator"
-        } else {
-            "Standard user"
+    loop {
+        for line in launcher_menu::plain_lines(&model, installed, elevated, crate::VERSION) {
+            println!("{line}");
         }
-    );
-    println!();
-    for (i, item) in model.items.iter().enumerate() {
-        println!("  {:>2}) {}", i + 1, item_label(*item, i18n::get()));
-    }
-    print!("\n  > ");
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).is_err() {
-        return LauncherChoice::Quit;
-    }
-    let idx = match line.trim().parse::<usize>() {
-        Ok(n) if (1..=model.items.len()).contains(&n) => n - 1,
-        _ => return LauncherChoice::Quit,
-    };
-    let item = model.items[idx];
-    if item == MenuItem::ToggleLang {
-        toggle_lang();
-        return plain_menu(installed, elevated);
-    }
-    if item.is_inline() {
-        run_inline(item);
-        return plain_menu(installed, elevated);
-    }
-    match item {
-        MenuItem::RunOnce => LauncherChoice::RunOnce,
-        MenuItem::SelfTest => LauncherChoice::SelfTest,
-        MenuItem::InstallService => LauncherChoice::InstallService,
-        MenuItem::UninstallService => LauncherChoice::UninstallService,
-        _ => LauncherChoice::Quit,
+        print!("{}", launcher_menu::plain_prompt());
+        let _ = io::stdout().flush();
+        let mut line = String::new();
+        let read = io::stdin().read_line(&mut line).unwrap_or(0);
+        if read == 0 {
+            return LauncherChoice::Quit;
+        }
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("q") {
+            return LauncherChoice::Quit;
+        }
+        let Ok(index) = trimmed.parse::<usize>() else {
+            return LauncherChoice::Quit;
+        };
+        if index == 0 || index > model.items.len() {
+            return LauncherChoice::Quit;
+        }
+        let item = model.items[index - 1];
+        if item == MenuItem::ToggleLang {
+            toggle_lang();
+            continue;
+        }
+        if item.is_inline() {
+            run_inline(item, true);
+            continue;
+        }
+        return match item {
+            MenuItem::RunOnce => LauncherChoice::RunOnce,
+            MenuItem::SelfTest => LauncherChoice::SelfTest,
+            MenuItem::InstallService => LauncherChoice::InstallService,
+            MenuItem::UninstallService => LauncherChoice::UninstallService,
+            _ => LauncherChoice::Quit,
+        };
     }
 }
 
@@ -834,14 +739,8 @@ fn message_box(body: &str, style: MESSAGEBOX_STYLE) {
         );
     }
 }
-fn info_box(body: &str) {
-    message_box(body, MB_ICONINFORMATION);
-}
 fn warn_box(body: &str) {
     message_box(body, MB_ICONWARNING);
-}
-fn error_box(body: &str) {
-    message_box(body, MB_ICONERROR);
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -873,6 +772,15 @@ mod tests {
     fn from_a_shell_no_args_always_shows_usage() {
         assert_eq!(decide(false), Screen::Usage);
         assert_eq!(decide(true), Screen::Tui);
+    }
+
+    #[test]
+    fn plain_mode_is_forced_by_flag_env_or_redirected_streams() {
+        assert_eq!(select_mode(false, false, true, true), LauncherMode::Tui);
+        assert_eq!(select_mode(true, false, true, true), LauncherMode::Plain);
+        assert_eq!(select_mode(false, true, true, true), LauncherMode::Plain);
+        assert_eq!(select_mode(false, false, false, true), LauncherMode::Plain);
+        assert_eq!(select_mode(false, false, true, false), LauncherMode::Plain);
     }
 
     #[test]

@@ -14,6 +14,14 @@ const MIGRATED_SURFACES: &[(&str, &str)] = &[
         "bosphorus-ui/src/filter_check_screen.rs",
         include_str!("../src/filter_check_screen.rs"),
     ),
+    (
+        "bosphorus-ui/src/launcher_menu.rs",
+        include_str!("../src/launcher_menu.rs"),
+    ),
+    (
+        "bosphorus-ui/src/launcher_inline.rs",
+        include_str!("../src/launcher_inline.rs"),
+    ),
 ];
 
 /// Non-prose technical constants allowed in migrated surface source files.

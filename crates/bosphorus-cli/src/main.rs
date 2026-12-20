@@ -39,6 +39,8 @@ mod selftest_m7;
 mod service;
 mod tui_cmd;
 
+use std::io::IsTerminal;
+
 use engine_cmd::StrategyArg;
 
 /// This crate's own version — each crate in the workspace carries its own, so
@@ -219,11 +221,12 @@ fn finish(result: anyhow::Result<()>) -> ! {
             1
         }
     };
-    if launcher::is_double_click() {
-        println!("\n{}", i18n::t(i18n::Msg::TuiPressKey));
-        let mut s = String::new();
-        let _ = std::io::stdin().read_line(&mut s);
-    }
+    let wait = bosphorus_ui::wait_policy::WaitPolicy::new(
+        std::io::stdout().is_terminal(),
+        std::io::stdin().is_terminal(),
+        launcher::is_double_click(),
+    );
+    bosphorus_ui::wait_policy::wait_for_enter(wait, i18n::t(i18n::Msg::TuiPressKey));
     std::process::exit(code);
 }
 
@@ -294,7 +297,8 @@ fn main() -> anyhow::Result<()> {
                 },
             }
         }
-        None => launcher::run(),
+        None => launcher::run(&args),
+        Some("--plain") => launcher::run(&args),
         _ => {
             usage();
             std::process::exit(2);

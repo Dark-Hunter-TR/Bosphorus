@@ -34,8 +34,8 @@ use crate::profiles::scan_stores;
 use crate::theme::DARK;
 use crate::util::{format_unix_utc, mask_ip_str, mask_public_ips_in_text, now_unix, sanitize_line};
 use crate::view::{
-    build_view, store_access_lines, ConnectionState, ConnectionView, IspView, LiveSource, SiteView,
-    ViewData,
+    build_view, store_access_lines, store_error_details, ConnectionState, ConnectionView, IspView,
+    LiveSource, SiteView, ViewData,
 };
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(450);
@@ -98,6 +98,7 @@ impl Shared {
             service_installed,
             elevated,
             notice: None,
+            detail: None,
         };
         Self {
             state: Mutex::new(SharedState {
@@ -150,6 +151,7 @@ fn try_connect(service_installed: bool) -> Result<LiveConn, ConnectionView> {
         service_installed,
         elevated: false,
         notice: None,
+        detail: None,
     };
     if service_installed {
         let service_ep = ipc::service_endpoint();
@@ -162,9 +164,9 @@ fn try_connect(service_installed: bool) -> Result<LiveConn, ConnectionView> {
             }
             Err(IpcError::AccessDenied(msg)) => {
                 let mut c = base;
-                c.state =
-                    ConnectionState::ElevationNeeded(i18n::connection_service_elevation(&msg));
+                c.state = ConnectionState::ElevationNeeded(i18n::connection_service_elevation());
                 c.notice = Some(i18n::connection_service_notice());
+                c.detail = Some(msg);
                 return Err(c);
             }
             Err(other) => {
@@ -180,18 +182,20 @@ fn try_connect(service_installed: bool) -> Result<LiveConn, ConnectionView> {
         }),
         Err(IpcError::AccessDenied(msg)) => {
             let mut c = base;
-            c.state = ConnectionState::ElevationNeeded(i18n::connection_engine_permission(&msg));
+            c.state = ConnectionState::ElevationNeeded(i18n::connection_engine_permission());
+            c.detail = Some(msg);
             Err(c)
         }
         Err(other) => {
             let mut c = base;
             let msg = if service_installed {
-                i18n::connection_service_unreachable(&other.to_string())
+                i18n::connection_service_unreachable()
             } else {
-                i18n::connection_no_engine(&other.to_string())
+                i18n::connection_no_engine()
             };
             c.state = ConnectionState::FilesOnly(msg.clone());
             c.notice = Some(msg);
+            c.detail = Some(other.to_string());
             Err(c)
         }
     }
@@ -252,6 +256,7 @@ fn worker_loop(shared: Arc<Shared>, stores: Vec<crate::paths::StoreSpec>) {
                     connection.service_installed = service_installed;
                     connection.elevated = elevated;
                     connection.notice = None;
+                    connection.detail = None;
                     connection.state = ConnectionState::Live(conn.source);
                 }
                 Err(err) => {
@@ -260,16 +265,17 @@ fn worker_loop(shared: Arc<Shared>, stores: Vec<crate::paths::StoreSpec>) {
                     logs.clear();
                     last_log_site = None;
                     next_connect = Instant::now() + RECONNECT_INTERVAL;
+                    let detail = err.to_string();
                     let mut view = ConnectionView {
-                        state: ConnectionState::FilesOnly(i18n::connection_lost(&err.to_string())),
+                        state: ConnectionState::FilesOnly(i18n::connection_lost()),
                         service_installed,
                         elevated,
-                        notice: Some(i18n::connection_lost_retry(&err.to_string())),
+                        notice: Some(i18n::connection_lost_retry()),
+                        detail: Some(detail),
                     };
                     if matches!(err, IpcError::AccessDenied(_)) {
-                        view.state = ConnectionState::ElevationNeeded(
-                            i18n::connection_access_denied(&err.to_string()),
-                        );
+                        view.state =
+                            ConnectionState::ElevationNeeded(i18n::connection_access_denied());
                     }
                     connection = view;
                 }
@@ -729,7 +735,7 @@ impl App {
         self.draw_footer(frame, outer[2]);
 
         if self.help {
-            self.draw_help(frame, area);
+            self.draw_help(frame, area, conn, view);
         }
     }
 
@@ -1120,11 +1126,7 @@ impl App {
                 .iter()
                 .filter_map(|n| n.meta.as_ref())
                 .find_map(|m| match m.lookup.as_str() {
-                    "failed" => m
-                        .lookup_error
-                        .as_deref()
-                        .map(sanitize_line)
-                        .or_else(|| Some(i18n::t(Msg::LookupFailedDetail).to_string())),
+                    "failed" => Some(i18n::t(Msg::LookupFailedDetail).to_string()),
                     "disabled" => Some(i18n::t(Msg::LookupDisabledDetail).to_string()),
                     _ => None,
                 })
@@ -1462,9 +1464,9 @@ impl App {
         );
     }
 
-    fn draw_help(&self, frame: &mut Frame, area: Rect) {
+    fn draw_help(&self, frame: &mut Frame, area: Rect, conn: &ConnectionView, view: &ViewData) {
         let w = area.width.min(76);
-        let h = area.height.min(22);
+        let h = area.height.min(30);
         let popup = Rect {
             x: area.x + (area.width.saturating_sub(w)) / 2,
             y: area.y + (area.height.saturating_sub(h)) / 2,
@@ -1493,7 +1495,7 @@ impl App {
                     .add_modifier(Modifier::BOLD),
             ))
         };
-        let lines = vec![
+        let mut lines = vec![
             heading(Msg::HelpSectionNavigation),
             Line::from(i18n::t(Msg::HelpMove)),
             Line::from(i18n::t(Msg::HelpTab)),
@@ -1512,12 +1514,37 @@ impl App {
             Line::from(i18n::t(Msg::HelpNoteLabels)),
             Line::from(i18n::t(Msg::HelpNoteFallback)),
             Line::from(i18n::t(Msg::HelpNoteOldProfiles)),
-            Line::from(""),
-            Line::from(Span::styled(
-                i18n::t(Msg::HelpClose),
-                Style::default().fg(DARK.muted),
-            )),
         ];
+        let mut details: Vec<String> = Vec::new();
+        if let Some(detail) = &conn.detail {
+            details.push(i18n::detail_line(detail));
+        }
+        for isp in &view.isps {
+            for net in &isp.networks {
+                if let Some(err) = net.meta.as_ref().and_then(|m| m.lookup_error.as_deref()) {
+                    if !err.trim().is_empty() {
+                        details.push(format!(
+                            "{}: {}",
+                            sanitize_line(&isp.name),
+                            i18n::detail_line(err)
+                        ));
+                    }
+                }
+            }
+        }
+        details.extend(store_error_details(&view.stores));
+        if !details.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(heading(Msg::HelpSectionDetails));
+            for detail in details {
+                lines.push(Line::from(sanitize_line(&detail)));
+            }
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            i18n::t(Msg::HelpClose),
+            Style::default().fg(DARK.muted),
+        )));
         frame.render_widget(
             Paragraph::new(Text::from(lines))
                 .style(Style::default().bg(DARK.panel).fg(DARK.text))
@@ -1862,12 +1889,7 @@ fn run_plain(opts: TuiOptions) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One row for the compact launcher menu.
-#[derive(Clone, Debug)]
-pub struct MenuRow {
-    pub label: String,
-    pub hint: String,
-}
+use crate::launcher_menu::{self, MenuRow};
 
 /// Modern dark-first menu used by the Windows launcher. Returns the selected
 /// index, or `None` when the user quits with q/Esc. The caller handles the
@@ -1891,8 +1913,12 @@ pub fn run_menu(
                 frame.render_widget(Block::default().style(Style::default().bg(DARK.bg)), area);
                 if area.width < 50 || area.height < 12 {
                     frame.render_widget(
-                        Paragraph::new(format!("BOSPHORUS\n{}", i18n::t(Msg::TerminalTooSmall)))
-                            .style(Style::default().fg(DARK.text).bg(DARK.bg)),
+                        Paragraph::new(format!(
+                            "{}\n{}",
+                            i18n::t(Msg::BrandName),
+                            i18n::t(Msg::TerminalTooSmall)
+                        ))
+                        .style(Style::default().fg(DARK.text).bg(DARK.bg)),
                         area,
                     );
                     return;
@@ -1973,7 +1999,7 @@ pub fn run_menu(
                         Style::default().fg(DARK.muted),
                     )),
                     Line::from(Span::styled(
-                        format!("  {}", i18n::t(Msg::MenuFooter)),
+                        format!("  {}", launcher_menu::footer()),
                         Style::default().fg(DARK.muted),
                     )),
                 ];
@@ -2067,7 +2093,7 @@ mod tests {
                 "BOSPHORUS çekirdek 1.2.1  [bağlanıyor]",
                 sep,
                 "",
-                "İSS profili bulunamadı. Henüz site öğrenilmedi.",
+                "İSS profili bulunamadı. Henüz alan adı öğrenilmedi.",
             ]
         );
 
@@ -2078,6 +2104,7 @@ mod tests {
             service_installed: true,
             elevated: true,
             notice: None,
+            detail: None,
         };
         let en = with_test_lang(Lang::En, || plain_text(&view, &conn, &[], Some(0), false));
         assert_eq!(
@@ -2090,7 +2117,7 @@ mod tests {
                 "  1. Example Telecom [detected] - 1 site(s)",
                 "",
                 "ISP: Example Telecom",
-                "Source: encrypted DNS (DoH TXT ASN)",
+                "Source: encrypted DNS lookup",
                 "ASN: AS64500",
                 "Public IP: 203.0.113.7",
                 "Profile files:",
@@ -2108,19 +2135,70 @@ mod tests {
                 sep,
                 "",
                 "İSS'ler / ağlar:",
-                "  1. Example Telecom [tespit edildi] - 1 site",
+                "  1. Example Telecom [algılandı] - 1 alan adı",
                 "",
                 "İSS: Example Telecom",
-                "Kaynak: encrypted DNS (DoH TXT ASN)",
+                "Kaynak: şifreli DNS araması",
                 "ASN: AS64500",
                 "Genel IP: 203.0.113.7",
                 "Profil dosyaları:",
                 r"  C:\ProgramData\Bosphorus\profiles\abc123.json  [abc123]",
                 "",
-                "Siteler:",
+                "Alan adları:",
                 "  discord.com [IPv4]  durum=etkin  strateji=fake(ttl=5)+frag@2(rev)  öğrenme=tohum: ilgili alan adı  doğrulama=kayıtlı değil  başarı/deneme=27/27",
             ]
         );
+    }
+
+    #[test]
+    fn plain_notice_snapshot_both_languages_hides_raw_error() {
+        use crate::i18n::{with_test_lang, Lang};
+        let sep = "----------------------------------------------------------------";
+        let raw = "raw backend error 5";
+        let empty = ViewData::default();
+        let en = with_test_lang(Lang::En, || {
+            let conn = ConnectionView {
+                state: ConnectionState::FilesOnly(i18n::connection_no_engine()),
+                service_installed: false,
+                elevated: false,
+                notice: Some(i18n::connection_no_engine()),
+                detail: Some(raw.into()),
+            };
+            plain_text(&empty, &conn, &[], None, false)
+        });
+        assert_eq!(
+            en.lines().collect::<Vec<_>>(),
+            vec![
+                "BOSPHORUS core 1.2.1  [saved profiles]",
+                sep,
+                "NOTICE: No live engine found. Showing saved profiles from accessible stores.",
+                "",
+                "No ISP profiles found. No sites learned yet.",
+            ]
+        );
+        assert!(!en.contains(raw));
+
+        let tr = with_test_lang(Lang::Tr, || {
+            let conn = ConnectionView {
+                state: ConnectionState::FilesOnly(i18n::connection_no_engine()),
+                service_installed: false,
+                elevated: false,
+                notice: Some(i18n::connection_no_engine()),
+                detail: Some(raw.into()),
+            };
+            plain_text(&empty, &conn, &[], None, false)
+        });
+        assert_eq!(
+            tr.lines().collect::<Vec<_>>(),
+            vec![
+                "BOSPHORUS çekirdek 1.2.1  [kayıtlı profiller]",
+                sep,
+                "BİLDİRİM: Çalışan motor bulunamadı. Erişilebilir depolardaki kayıtlı profiller gösteriliyor.",
+                "",
+                "İSS profili bulunamadı. Henüz alan adı öğrenilmedi.",
+            ]
+        );
+        assert!(!tr.contains(raw));
     }
 
     fn sample_view() -> ViewData {
@@ -2252,6 +2330,7 @@ mod tests {
             service_installed: true,
             elevated: true,
             notice: None,
+            detail: None,
         };
         let logs = vec![
             "[live] 2023-11-14 22:13:20Z INFO [strategy] [discord.com] applied fake(ttl=5)+frag@2(rev)".to_string(),
@@ -2287,6 +2366,7 @@ mod tests {
             service_installed: true,
             elevated: true,
             notice: None,
+            detail: None,
         };
         let logs = vec!["[live] lookup public_ip=203.0.113.7".to_string()];
         let masked = render_to_text_masked(&view, &conn, &logs, true, true);
@@ -2297,6 +2377,127 @@ mod tests {
         assert!(!plain.contains("203.0.113.7"), "{plain}");
         let plain_unmasked = plain_text(&view, &conn, &logs, Some(0), false);
         assert!(plain_unmasked.contains("203.0.113.7"));
+    }
+
+    fn render_to_text_help(
+        view: &ViewData,
+        conn: &ConnectionView,
+        logs: &[String],
+        ascii: bool,
+        mask_public_ip: bool,
+        help: bool,
+    ) -> String {
+        let shared = Arc::new(Shared::new(false, true));
+        {
+            let mut st = shared.state.lock().unwrap();
+            st.view = view.clone();
+            st.connection = conn.clone();
+            st.logs = logs.to_vec();
+        }
+        let mut app = App::new(
+            Arc::clone(&shared),
+            TuiOptions {
+                ascii,
+                plain: false,
+                mask_public_ip,
+                profile_dir_override: None,
+                service_installed: false,
+                elevated: true,
+                request_elevation: None,
+            },
+        );
+        app.help = help;
+        app.validate_selection(view);
+        let backend = ratatui::backend::TestBackend::new(140, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f, view, conn, logs)).unwrap();
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                if let Some(cell) = buf.cell((x, y)) {
+                    out.push_str(cell.symbol());
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn raw_connection_error_is_only_shown_in_details() {
+        use crate::i18n::{with_test_lang, Lang};
+        let raw = "Access is denied. (os error 5)";
+        let view = sample_view();
+        let conn = ConnectionView {
+            state: ConnectionState::ElevationNeeded(i18n::connection_service_elevation()),
+            service_installed: true,
+            elevated: false,
+            notice: Some(i18n::connection_service_notice()),
+            detail: Some(raw.to_string()),
+        };
+        let rich = with_test_lang(Lang::En, || {
+            render_to_text_help(&view, &conn, &[], true, false, false)
+        });
+        assert!(
+            !rich.contains(raw),
+            "raw error leaked into main view: {rich}"
+        );
+        assert!(rich.contains("administrator permission"), "{rich}");
+        let help = with_test_lang(Lang::En, || {
+            render_to_text_help(&view, &conn, &[], true, false, true)
+        });
+        assert!(help.contains("Details"), "{help}");
+        assert!(help.contains("Detail: Access is denied."), "{help}");
+        let plain = with_test_lang(Lang::En, || plain_text(&view, &conn, &[], None, false));
+        assert!(!plain.contains(raw), "raw error leaked into plain: {plain}");
+        assert!(
+            plain.contains("NOTICE: Service live data requires administrator permission"),
+            "{plain}"
+        );
+
+        let tr_plain = with_test_lang(Lang::Tr, || {
+            let tr_conn = ConnectionView {
+                state: ConnectionState::ElevationNeeded(i18n::connection_service_elevation()),
+                service_installed: true,
+                elevated: false,
+                notice: Some(i18n::connection_service_notice()),
+                detail: Some(raw.to_string()),
+            };
+            plain_text(&view, &tr_conn, &[], None, false)
+        });
+        assert!(!tr_plain.contains(raw), "{tr_plain}");
+        assert!(
+            tr_plain.contains("BİLDİRİM: Canlı hizmet verileri için yönetici izni gerekiyor"),
+            "{tr_plain}"
+        );
+    }
+
+    #[test]
+    fn raw_lookup_error_is_only_shown_in_details() {
+        use crate::i18n::{with_test_lang, Lang};
+        let raw = "upstream DNS timeout (os error 11001)";
+        let mut view = sample_view();
+        view.isps[0].detected = false;
+        let meta = view.isps[0].networks[0].meta.as_mut().unwrap();
+        meta.lookup = "failed".into();
+        meta.lookup_error = Some(raw.into());
+        let conn = ConnectionView::default();
+        let rich = with_test_lang(Lang::En, || {
+            render_to_text_help(&view, &conn, &[], true, false, false)
+        });
+        assert!(!rich.contains(raw), "raw lookup error leaked: {rich}");
+        assert!(
+            rich.contains("ISP label lookup failed; showing network fallback"),
+            "{rich}"
+        );
+        let help = with_test_lang(Lang::En, || {
+            render_to_text_help(&view, &conn, &[], true, false, true)
+        });
+        assert!(help.contains("Details"), "{help}");
+        assert!(help.contains("upstream DNS timeout"), "{help}");
+        let plain = with_test_lang(Lang::En, || plain_text(&view, &conn, &[], Some(0), false));
+        assert!(!plain.contains(raw), "{plain}");
     }
 
     #[test]
@@ -2325,6 +2526,7 @@ mod tests {
             service_installed: true,
             elevated: true,
             notice: None,
+            detail: None,
         };
         let logs = vec![format!("log {hostile}")];
         let rich = render_to_text(&view, &conn, &logs, true);
@@ -2346,6 +2548,7 @@ mod tests {
             service_installed: false,
             elevated: false,
             notice: None,
+            detail: None,
         };
         let text = render_to_text(&view, &conn, &[], true);
         assert!(

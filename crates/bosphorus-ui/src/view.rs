@@ -40,6 +40,8 @@ pub struct ConnectionView {
     pub service_installed: bool,
     pub elevated: bool,
     pub notice: Option<String>,
+    /// Raw technical detail (kept out of default views; shown only in details).
+    pub detail: Option<String>,
 }
 
 impl Default for ConnectionView {
@@ -49,6 +51,7 @@ impl Default for ConnectionView {
             service_installed: false,
             elevated: false,
             notice: None,
+            detail: None,
         }
     }
 }
@@ -476,6 +479,21 @@ pub fn build_view(scans: &[StoreScan], snapshot: Option<&RuntimeSnapshot>) -> Vi
 }
 
 /// Human-readable list of profile stores and why they could not be read.
+/// Raw store-access errors for the viewer's details overlay only.
+pub fn store_error_details(scans: &[StoreScan]) -> Vec<String> {
+    scans
+        .iter()
+        .filter_map(|scan| {
+            let error = scan.error.as_deref()?;
+            Some(i18n::store_error_detail(
+                scan.spec.kind.label(),
+                &scan.spec.dir.display().to_string(),
+                error,
+            ))
+        })
+        .collect()
+}
+
 pub fn store_access_lines(scans: &[StoreScan]) -> Vec<String> {
     scans
         .iter()
@@ -600,6 +618,36 @@ mod tests {
         assert!(site.status_label().contains("failure 1"));
         assert_eq!(site.trials, 5);
         assert_eq!(site.successes, 4);
+    }
+
+    #[test]
+    fn store_access_error_is_hidden_until_details() {
+        use crate::i18n::{with_test_lang, Lang};
+        let raw = "Access is denied. (os error 5)";
+        let scan = StoreScan {
+            spec: StoreSpec {
+                kind: StoreKind::Service,
+                dir: std::path::PathBuf::from(r"C:\ProgramData\Bosphorus\profiles"),
+            },
+            dir_exists: true,
+            accessible: false,
+            error: Some(raw.into()),
+            records: vec![],
+            meta_only: vec![],
+        };
+        let (line, details) = with_test_lang(Lang::En, || {
+            (
+                store_access_lines(std::slice::from_ref(&scan))
+                    .into_iter()
+                    .next()
+                    .unwrap(),
+                store_error_details(std::slice::from_ref(&scan)),
+            )
+        });
+        assert!(line.contains("unavailable"), "{line}");
+        assert!(!line.contains(raw), "{line}");
+        assert_eq!(details.len(), 1);
+        assert!(details[0].contains(raw), "{details:?}");
     }
 
     #[test]
