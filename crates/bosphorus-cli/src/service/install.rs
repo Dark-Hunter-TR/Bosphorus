@@ -421,7 +421,7 @@ pub fn execute(opts: &Opts) -> ActionReport {
     crate::i18n::set(opts.lang);
     let title = ui_i18n::t(UiMsg::ActionInstallTitle).to_string();
     let mut steps: Vec<Step> = Vec::new();
-    let mut notes: Vec<String> = vec![ui_i18n::t(UiMsg::ActionDiscoveryWarning).to_string()];
+    let mut notes: Vec<String> = vec![ui_i18n::t(UiMsg::DiscoveryWarning).to_string()];
     let mut details: Vec<(String, String)> = Vec::new();
     let fail = |steps: Vec<Step>,
                 notes: Vec<String>,

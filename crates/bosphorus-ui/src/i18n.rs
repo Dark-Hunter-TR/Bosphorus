@@ -93,8 +93,20 @@ pub fn uppercase(input: &str) -> String {
     uppercase_for(get(), input)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Msg {
+macro_rules! define_catalog_msgs {
+    ($( $variant:ident ),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Msg {
+            $($variant,)*
+        }
+
+        /// Every catalog message, generated from the enum declaration so the
+        /// parity test cannot drift from the catalog.
+        pub const ALL: &[Msg] = &[$(Msg::$variant,)*];
+    };
+}
+
+define_catalog_msgs! {
     HeaderConnecting,
     HeaderLiveService,
     HeaderLiveEngine,
@@ -287,7 +299,59 @@ pub enum Msg {
     ActionNoteHelperTimeout,
     ActionNoteHelperExited,
     ActionInstallSuccessWithWarnings,
-    ActionDiscoveryWarning,
+    DiscoveryWarning,
+    FilterCompiledOk,
+    EngineModeForced,
+    RunStopCtrlC,
+    OverlapEnabledWarning,
+    NoSuccessYet,
+    NotBlockedPassthrough,
+    NoneExhausted,
+    OriginDisk,
+    OriginNew,
+    HintElevated,
+    HintDriverColocated,
+    QuicBlockAll,
+    QuicBlockSelective,
+    QuicOff,
+    NeedAdmin,
+    SvcRunNotFromConsole,
+    SvcNotInstalled,
+    SvcUsage,
+    PreflightHvci,
+    MenuRunOnce,
+    MenuSelfTest,
+    MenuInstall,
+    MenuStatus,
+    MenuUninstall,
+    MenuCheckFilters,
+    MenuProfile,
+    MenuOpenFolder,
+    MenuAbout,
+    MenuLanguage,
+    MenuQuit,
+    TuiSvcInstalled,
+    TuiSvcNotInstalled,
+    TuiElevatedStarted,
+    TuiPressKey,
+    BrandName,
+    AboutTagline,
+    AboutPanelTitle,
+    AboutDefaultsTitle,
+    AboutRowVersion,
+    AboutRowWinDivert,
+    AboutRowService,
+    AboutRowDataFolder,
+    AboutRowProfiles,
+    AboutRowLogs,
+    AboutRowTlsCapture,
+    AboutTlsDefault,
+    AboutRowQuicPolicy,
+    AboutQuicDefault,
+    AboutRowDnsProtection,
+    AboutDnsDefault,
+    AboutLogsConsole,
+    AboutFooterClose,
 }
 
 pub fn text(lang: Lang, msg: Msg) -> &'static str {
@@ -732,8 +796,113 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         }
         (En, ActionInstallSuccessWithWarnings) => "Service installed and running with warnings.",
         (Tr, ActionInstallSuccessWithWarnings) => "Hizmet uyarılarla kuruldu ve çalışıyor.",
-        (En, ActionDiscoveryWarning) => "Bosphorus runs fully automatically. You may see connection problems on some sites for a while — this is normal: it is searching for the best method for your network. Please give it some time.",
-        (Tr, ActionDiscoveryWarning) => "Bosphorus tamamen otomatiktir. Bazı sitelerde erişim problemi yaşayabilirsiniz — bu tamamen normal, sizin için en iyi yöntemi aramaktadır, biraz zaman verin.",
+        (En, DiscoveryWarning) => "Bosphorus runs fully automatically. You may see connection problems on some sites for a while — this is normal: it is searching for the best method for your network. Please give it some time.",
+        (Tr, DiscoveryWarning) => "Bosphorus tamamen otomatiktir. Bazı sitelerde erişim problemi yaşayabilirsiniz — bu tamamen normal, sizin için en iyi yöntemi aramaktadır, biraz zaman verin.",
+
+        (En, FilterCompiledOk) => "filter compiled OK",
+        (Tr, FilterCompiledOk) => "filtre derlendi: OK",
+        (En, EngineModeForced) => "engine mode = forced strategy",
+        (Tr, EngineModeForced) => "motor modu = sabit strateji",
+        (En, RunStopCtrlC) => "run: stop with Ctrl+C",
+        (Tr, RunStopCtrlC) => "çalışma: durdurmak için Ctrl+C",
+        (En, OverlapEnabledWarning) => "  ! --enable-overlap: OverlapDisorder candidates are in the sweep; they can break a handshake on a first-received-wins server",
+        (Tr, OverlapEnabledWarning) => "  ! --enable-overlap: OverlapDisorder adayları taramada; ilk-geleni-kabul eden bir sunucuda el sıkışmayı bozabilirler",
+        (En, NoSuccessYet) => "no success yet",
+        (Tr, NoSuccessYet) => "henüz başarı yok",
+        (En, NotBlockedPassthrough) => "not blocked (passthrough)",
+        (Tr, NotBlockedPassthrough) => "engelli değil (passthrough)",
+        (En, NoneExhausted) => "NONE succeeded",
+        (Tr, NoneExhausted) => "HİÇBİRİ başarılı olmadı",
+        (En, OriginDisk) => "disk",
+        (Tr, OriginDisk) => "disk",
+        (En, OriginNew) => "new ",
+        (Tr, OriginNew) => "new ",
+        (En, HintElevated) => " — run from an elevated (Administrator) PowerShell",
+        (Tr, HintElevated) => " — yönetici (Administrator) PowerShell'den çalıştırın",
+        (En, HintDriverColocated) => " — WinDivert64.sys is not in the same folder as WinDivert.dll",
+        (Tr, HintDriverColocated) => " — WinDivert64.sys, WinDivert.dll ile aynı klasörde değil",
+        (En, QuicBlockAll) => "QUIC: every HTTP/3 connection is refused, so everything falls back to TCP",
+        (Tr, QuicBlockAll) => "QUIC: tüm HTTP/3 bağlantıları reddediliyor, her şey TCP'ye düşecek",
+        (En, QuicBlockSelective) => "QUIC: HTTP/3 is refused only for sites a censor was caught interfering with",
+        (Tr, QuicBlockSelective) => "QUIC: HTTP/3 yalnızca sansürlendiği tespit edilen siteler için reddediliyor",
+        (En, QuicOff) => "QUIC: left untouched (a blocked site may keep failing over HTTP/3)",
+        (Tr, QuicOff) => "QUIC: hiç dokunulmuyor (engelli bir site HTTP/3 üzerinden açılmamaya devam edebilir)",
+        (En, NeedAdmin) => "This command needs an elevated (Administrator) console.",
+        (Tr, NeedAdmin) => "Bu komut yönetici (Administrator) konsol gerektirir.",
+        (En, SvcRunNotFromConsole) => "`service run` is the SCM entry point. For an interactive run use `bosphorus --engine`.",
+        (Tr, SvcRunNotFromConsole) => "`service run` SCM giriş noktasıdır. Etkileşimli çalışma için `bosphorus --engine` kullanın.",
+        (En, SvcNotInstalled) => "Bosphorus service: not installed.",
+        (Tr, SvcNotInstalled) => "Bosphorus hizmeti: kurulu değil.",
+        (En, SvcUsage) => "usage: bosphorus service <install|uninstall|run|status|start|stop|restart>",
+        (Tr, SvcUsage) => "kullanım: bosphorus service <install|uninstall|run|status|start|stop|restart>",
+        (En, PreflightHvci) => "The WinDivert driver would not load. Likely HVCI / Memory Integrity, Smart App Control, or a WDAC policy is blocking it — the service would not start either.",
+        (Tr, PreflightHvci) => "WinDivert sürücüsü yüklenemedi. Muhtemelen HVCI / Bellek Bütünlüğü, Smart App Control veya bir WDAC politikası engelliyor — hizmet de başlamaz.",
+        (En, MenuRunOnce) => "Run once (this session only)",
+        (Tr, MenuRunOnce) => "Bir kez çalıştır (yalnızca bu oturum)",
+        (En, MenuSelfTest) => "Test WinDivert on this PC",
+        (Tr, MenuSelfTest) => "Bu bilgisayarda WinDivert'i test et",
+        (En, MenuInstall) => "Install as a service (starts with Windows)",
+        (Tr, MenuInstall) => "Hizmet olarak kur (Windows ile başlar)",
+        (En, MenuStatus) => "Show service status",
+        (Tr, MenuStatus) => "Hizmet durumunu göster",
+        (En, MenuUninstall) => "Uninstall the service",
+        (Tr, MenuUninstall) => "Hizmeti kaldır",
+        (En, MenuCheckFilters) => "Check filter syntax (no Administrator needed)",
+        (Tr, MenuCheckFilters) => "Filtre sözdizimini kontrol et (Yönetici gerekmez)",
+        (En, MenuProfile) => "Discovery profile (view only)",
+        (Tr, MenuProfile) => "Keşif profili (yalnızca görüntüle)",
+        (En, MenuOpenFolder) => "Open data folder",
+        (Tr, MenuOpenFolder) => "Veri klasörünü aç",
+        (En, MenuAbout) => "About",
+        (Tr, MenuAbout) => "Hakkında",
+        (En, MenuLanguage) => "Language",
+        (Tr, MenuLanguage) => "Dil",
+        (En, MenuQuit) => "Quit",
+        (Tr, MenuQuit) => "Çık",
+        (En, TuiSvcInstalled) => "Service: installed",
+        (Tr, TuiSvcInstalled) => "Hizmet: kurulu",
+        (En, TuiSvcNotInstalled) => "Service: not installed",
+        (Tr, TuiSvcNotInstalled) => "Hizmet: kurulu değil",
+        (En, TuiElevatedStarted) => "Bosphorus started in a new window. You can close this one.",
+        (Tr, TuiElevatedStarted) => "Bosphorus yeni bir pencerede başladı. Bu pencereyi kapatabilirsiniz.",
+        (En, TuiPressKey) => "Press Enter to close this window.",
+        (Tr, TuiPressKey) => "Bu pencereyi kapatmak için Enter'a basın.",
+        (En, BrandName) => "BOSPHORUS",
+        (Tr, BrandName) => "BOSPHORUS",
+        (En, AboutTagline) => "Self-learning DPI bypass",
+        (Tr, AboutTagline) => "Kendini öğrenen DPI atlatma",
+        (En, AboutPanelTitle) => "About",
+        (Tr, AboutPanelTitle) => "Hakkında",
+        (En, AboutDefaultsTitle) => "Default behavior",
+        (Tr, AboutDefaultsTitle) => "Varsayılan davranış",
+        (En, AboutRowVersion) => "Version",
+        (Tr, AboutRowVersion) => "Sürüm",
+        (En, AboutRowWinDivert) => "WinDivert version",
+        (Tr, AboutRowWinDivert) => "WinDivert sürümü",
+        (En, AboutRowService) => "Service name",
+        (Tr, AboutRowService) => "Hizmet adı",
+        (En, AboutRowDataFolder) => "Data folder",
+        (Tr, AboutRowDataFolder) => "Veri klasörü",
+        (En, AboutRowProfiles) => "Profiles",
+        (Tr, AboutRowProfiles) => "Profiller",
+        (En, AboutRowLogs) => "Logs",
+        (Tr, AboutRowLogs) => "Günlükler",
+        (En, AboutRowTlsCapture) => "TLS capture",
+        (Tr, AboutRowTlsCapture) => "TLS yakalama",
+        (En, AboutTlsDefault) => "All TCP ports",
+        (Tr, AboutTlsDefault) => "Tüm TCP portları",
+        (En, AboutRowQuicPolicy) => "QUIC policy",
+        (Tr, AboutRowQuicPolicy) => "QUIC davranışı",
+        (En, AboutQuicDefault) => "Selective blocking",
+        (Tr, AboutQuicDefault) => "Seçici engelleme",
+        (En, AboutRowDnsProtection) => "DNS protection",
+        (Tr, AboutRowDnsProtection) => "DNS koruması",
+        (En, AboutDnsDefault) => "DoH poison guard",
+        (Tr, AboutDnsDefault) => "DoH zehirlenme koruması",
+        (En, AboutLogsConsole) => "Console (no log file)",
+        (Tr, AboutLogsConsole) => "Konsol (dosya günlüğü yok)",
+        (En, AboutFooterClose) => "close",
+        (Tr, AboutFooterClose) => "kapat",
     }
 }
 
@@ -1401,7 +1570,7 @@ pub fn install_path_reparse_error(path: &str) -> String {
     match get() {
         Lang::En => format!("Refusing reparse point or link in install path: {path}"),
         Lang::Tr => {
-            format!("Kurulum yolunda yeniden ayrıştırma noktası veya bağlantı reddedildi: {path}")
+            format!("Kurulum yolunda sembolik bağlantı veya kavşak (junction) gibi bir yönlendirme öğesi reddedildi: {path}")
         }
     }
 }
@@ -1553,215 +1722,203 @@ pub fn learned_via_label(via: &bosphorus_core::LearnedVia) -> String {
     }
 }
 
+// --- parameterised lines --------------------------------------------------
+
+pub fn engine_mode_auto(grid: usize) -> String {
+    match get() {
+        Lang::En => format!("engine mode = auto-discovery (grid: {grid} strategies)"),
+        Lang::Tr => format!("motor modu = otomatik keşif ({grid} stratejilik grid)"),
+    }
+}
+
+pub fn profile_line(path: &str) -> String {
+    match get() {
+        Lang::En => format!("profile: {path}"),
+        Lang::Tr => format!("profil: {path}"),
+    }
+}
+
+pub fn net_line(human: &str, restored: usize) -> String {
+    match get() {
+        Lang::En => format!("         net: {human}   ({restored} target(s) restored)"),
+        Lang::Tr => format!("         ağ: {human}   ({restored} hedef geri yüklendi)"),
+    }
+}
+
+pub fn run_timed(secs: u64) -> String {
+    match get() {
+        Lang::En => format!("run: {secs}s, then stops automatically"),
+        Lang::Tr => format!("çalışma: {secs}s, sonra otomatik durur"),
+    }
+}
+
+pub fn err_filter_build(e: &str) -> String {
+    match get() {
+        Lang::En => format!("filter build: {e}"),
+        Lang::Tr => format!("filtre oluşturma: {e}"),
+    }
+}
+
+pub fn err_filter_rejected(pos: u32, msg: &str) -> String {
+    match get() {
+        Lang::En => format!("main filter rejected at pos {pos}: {msg}"),
+        Lang::Tr => format!("ana filtre {pos}. konumda reddedildi: {msg}"),
+    }
+}
+
+pub fn err_windivert_open(e: &str, hint: &str) -> String {
+    match get() {
+        Lang::En => format!("WinDivertOpen failed: {e}{hint}"),
+        Lang::Tr => format!("WinDivertOpen başarısız: {e}{hint}"),
+    }
+}
+
+pub fn err_quic_block_open(e: &str) -> String {
+    match get() {
+        Lang::En => format!("could not start QUIC blocking: {e}"),
+        Lang::Tr => format!("QUIC engellemesi başlatılamadı: {e}"),
+    }
+}
+
+pub fn engine_finished(packets: u64, kb: u64, dropped: u64, batches: u64) -> String {
+    match get() {
+        Lang::En => {
+            format!(
+                "engine finished: {packets} packets, {kb} KB, {dropped} dropped, {batches} batched"
+            )
+        }
+        Lang::Tr => {
+            format!("motor bitti: {packets} paket, {kb} KB, {dropped} düşürüldü, {batches} yığın")
+        }
+    }
+}
+
+pub fn summary_title(grid: usize) -> String {
+    match get() {
+        Lang::En => format!("--- discovery summary ({grid}-strategy grid) ---"),
+        Lang::Tr => format!("--- keşif özeti ({grid} stratejilik grid) ---"),
+    }
+}
+
+/// `Exhausted` row body: "{tried}/{total} strategies tried, NONE succeeded".
+pub fn summary_exhausted(tried: usize, total: usize) -> String {
+    match get() {
+        Lang::En => format!(
+            "{tried}/{total} strategies tried, {}",
+            t(Msg::NoneExhausted)
+        ),
+        Lang::Tr => format!(
+            "{tried}/{total} strateji denendi, {}",
+            t(Msg::NoneExhausted)
+        ),
+    }
+}
+
+/// `Active` (promoted strategy) row body: "active: {strategy}".
+pub fn summary_active(strategy: &str) -> String {
+    match get() {
+        Lang::En => format!("active: {strategy}"),
+        Lang::Tr => format!("aktif: {strategy}"),
+    }
+}
+
+/// In-progress row body.
+pub fn summary_progress(
+    tried: usize,
+    total: usize,
+    in_flight: usize,
+    age: &str,
+    best: &str,
+) -> String {
+    match get() {
+        Lang::En => {
+            format!("{tried}/{total} tried (in_flight={in_flight}, last try {age}), {best}")
+        }
+        Lang::Tr => {
+            format!("{tried}/{total} denendi (in_flight={in_flight}, son deneme {age}), {best}")
+        }
+    }
+}
+
+pub fn best_so_far(desc: &str, successes: u32, trials: u32) -> String {
+    match get() {
+        Lang::En => format!("best: {desc} ({successes}/{trials})"),
+        Lang::Tr => format!("en iyi: {desc} ({successes}/{trials})"),
+    }
+}
+
+pub fn secs_ago(secs: u64) -> String {
+    match get() {
+        Lang::En => format!("{secs}s ago"),
+        Lang::Tr => format!("{secs}s önce"),
+    }
+}
+
+// --- service (4a) -------------------------------------------------------------
+
+pub fn svc_state_line(state: &str) -> String {
+    match get() {
+        Lang::En => format!("Bosphorus service: {state}"),
+        Lang::Tr => format!("Bosphorus hizmeti: {state}"),
+    }
+}
+
+pub fn svc_last_write(name: &str, secs: u64) -> String {
+    match get() {
+        Lang::En => format!("last learning write: {name} ({secs}s ago)"),
+        Lang::Tr => format!("son öğrenme yazımı: {name} ({secs}s önce)"),
+    }
+}
+
+pub fn preflight_fail(err: &str) -> String {
+    match get() {
+        Lang::En => format!(
+            "pre-flight WinDivertOpen failed: {err}\n{}",
+            t(Msg::PreflightHvci)
+        ),
+        Lang::Tr => format!(
+            "ön-kontrol WinDivertOpen başarısız: {err}\n{}",
+            t(Msg::PreflightHvci)
+        ),
+    }
+}
+
+pub fn preflight_warn_forced(err: &str) -> String {
+    match get() {
+        Lang::En => format!("pre-flight WinDivertOpen failed: {err} — continuing anyway (--force)"),
+        Lang::Tr => {
+            format!("ön-kontrol WinDivertOpen başarısız: {err} — yine de devam ediliyor (--force)")
+        }
+    }
+}
+
+// --- interactive launcher (4b) ---------------------------------------------
+
+/// User declined the UAC prompt.
+pub fn launcher_elevate_cancelled() -> String {
+    match get() {
+        Lang::En => "Administrator permission was not granted.\nAction cancelled.".into(),
+        Lang::Tr => "Yönetici izni verilmedi.\nİşlem iptal edildi.".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn shared_catalog_has_both_languages_for_every_message() {
-        let all = [
-            Msg::HeaderConnecting,
-            Msg::HeaderLiveService,
-            Msg::HeaderLiveEngine,
-            Msg::HeaderElevationNeeded,
-            Msg::HeaderSavedProfiles,
-            Msg::ModeForced,
-            Msg::ModeAuto,
-            Msg::NoticeConnecting,
-            Msg::NoticeNoLiveEngine,
-            Msg::NoticeLiveLogs,
-            Msg::TerminalTooSmall,
-            Msg::SidebarTitle,
-            Msg::NoIspTitle,
-            Msg::NoIspHelp,
-            Msg::BadgeDetected,
-            Msg::BadgeFallback,
-            Msg::ProfilesTitle,
-            Msg::NoDataTitle,
-            Msg::NoDataHelp,
-            Msg::ProfileStoresTitle,
-            Msg::OverviewTitle,
-            Msg::DetectedLabel,
-            Msg::NetworkFallbackLabel,
-            Msg::LookupDisabledDetail,
-            Msg::LookupFailedDetail,
-            Msg::NetworkFingerprintDetail,
-            Msg::ProfileNotWritten,
-            Msg::LiveSuffix,
-            Msg::SitesTitle,
-            Msg::NoSitesTitle,
-            Msg::NoSitesHelp,
-            Msg::NoSitesHint,
-            Msg::ColHost,
-            Msg::ColStatus,
-            Msg::ColStrategy,
-            Msg::ColLearned,
-            Msg::ColVerified,
-            Msg::ColOkTrial,
-            Msg::LogsScopeAll,
-            Msg::NoRuntimeLogs,
-            Msg::NoSiteLogs,
-            Msg::LogsNeedElevation,
-            Msg::NoLiveLogs,
-            Msg::FooterKeys,
-            Msg::HelpTitle,
-            Msg::HelpSectionNavigation,
-            Msg::HelpMove,
-            Msg::HelpTab,
-            Msg::HelpEnter,
-            Msg::HelpEsc,
-            Msg::HelpPage,
-            Msg::HelpMouse,
-            Msg::HelpSectionActions,
-            Msg::HelpLogs,
-            Msg::HelpElevate,
-            Msg::HelpRefresh,
-            Msg::HelpQuit,
-            Msg::HelpSectionNotes,
-            Msg::HelpNoteLabels,
-            Msg::HelpNoteFallback,
-            Msg::HelpNoteOldProfiles,
-            Msg::HelpClose,
-            Msg::PlainNoIsps,
-            Msg::PlainIspsTitle,
-            Msg::PlainProfileFiles,
-            Msg::PlainSitesTitle,
-            Msg::PlainNoSites,
-            Msg::PlainLogsTitle,
-            Msg::PlainSelectPrompt,
-            Msg::PlainContinuePrompt,
-            Msg::MenuFooter,
-            Msg::PlainLiveService,
-            Msg::PlainLiveEngine,
-            Msg::PlainConnecting,
-            Msg::PlainElevationNeeded,
-            Msg::PlainSavedProfiles,
-            Msg::StoreUser,
-            Msg::StoreService,
-            Msg::StoreCustom,
-            Msg::StrategyPassthrough,
-            Msg::LearnedNotBlocked,
-            Msg::LearnedUnknown,
-            Msg::StatusProbing,
-            Msg::StatusDiscovering,
-            Msg::StatusExhausted,
-            Msg::StatusActivePassthrough,
-            Msg::StatusActive,
-            Msg::StatusProbation,
-            Msg::SourceEncryptedDns,
-            Msg::ServiceStateRunning,
-            Msg::ServiceStateStopped,
-            Msg::ServiceStateStartPending,
-            Msg::ServiceStateStopPending,
-            Msg::ServiceStateContinuePending,
-            Msg::ServiceStatePausePending,
-            Msg::ServiceStatePaused,
-            Msg::ServiceStateNotInstalled,
-            Msg::ServicePanelTitle,
-            Msg::ServiceRowState,
-            Msg::ServiceRowVersion,
-            Msg::ServiceRowUptime,
-            Msg::ServiceRowCapture,
-            Msg::ServiceRowIpc,
-            Msg::ServiceRowIsp,
-            Msg::ServiceRowLastWrite,
-            Msg::ServiceRowUpdate,
-            Msg::ServiceRowLog,
-            Msg::ServiceRowUptimeShort,
-            Msg::ServiceRowCaptureShort,
-            Msg::ServiceRowIspShort,
-            Msg::ServiceRowLastWriteShort,
-            Msg::ServiceRowLogShort,
-            Msg::ServiceIpcConnectedShort,
-            Msg::ServiceLastWriteNone,
-            Msg::ServiceNeedsAdmin,
-            Msg::ServiceNotInstalledReason,
-            Msg::ServiceNotRunningReason,
-            Msg::ServiceNotReachableReason,
-            Msg::ServiceIpcConnected,
-            Msg::ServiceIpcNotReachable,
-            Msg::ServiceReady,
-            Msg::ServiceNotReady,
-            Msg::ServiceIspNone,
-            Msg::ServiceUpdateNotChecked,
-            Msg::ServiceLogMissing,
-            Msg::ServiceLogUnavailable,
-            Msg::ServiceLogTitle,
-            Msg::ServiceLogEmptyLine,
-            Msg::ServiceLogElevationTitle,
-            Msg::ServiceLogElevationBody1,
-            Msg::ServiceLogElevationBody2,
-            Msg::ServiceLogUnavailableTitle,
-            Msg::ServiceLogUnavailableBody,
-            Msg::ServiceFooterQuit,
-            Msg::ServiceFooterRefresh,
-            Msg::ActionReportTitle,
-            Msg::ActionDetailsTitle,
-            Msg::ActionNotesTitle,
-            Msg::ActionOutcomeSuccess,
-            Msg::ActionOutcomeWarning,
-            Msg::ActionOutcomeFailed,
-            Msg::ActionInstallTitle,
-            Msg::ActionUninstallTitle,
-            Msg::ActionStartTitle,
-            Msg::ActionStopTitle,
-            Msg::ActionRestartTitle,
-            Msg::ActionAlreadyRunning,
-            Msg::ActionAlreadyStopped,
-            Msg::ActionServiceNotInstalled,
-            Msg::ActionInstallSuccess,
-            Msg::ActionUninstallSuccess,
-            Msg::ActionStartSuccess,
-            Msg::ActionStopSuccess,
-            Msg::ActionRestartSuccess,
-            Msg::ActionElevationCancelled,
-            Msg::ActionStepCheckOptions,
-            Msg::ActionStepPrepareFiles,
-            Msg::ActionStepOpenScm,
-            Msg::ActionStepRegisterService,
-            Msg::ActionStepStartService,
-            Msg::ActionStepStopService,
-            Msg::ActionStepRestartService,
-            Msg::ActionStepRemoveService,
-            Msg::ActionStepPurgeData,
-            Msg::ActionStepWaitState,
-            Msg::ActionStepVerifyScm,
-            Msg::ActionStepVerifyIpc,
-            Msg::ActionStepHelper,
-            Msg::ActionStepMigrateService,
-            Msg::ActionStepUpdateService,
-            Msg::ActionStepResetDriver,
-            Msg::ActionStepVerifyDriverPath,
-            Msg::ActionDetailInstallPath,
-            Msg::ActionDetailDriverPath,
-            Msg::ActionNoteMigrated,
-            Msg::ActionNoteUpgradedInPlace,
-            Msg::ActionNoteRolledBack,
-            Msg::ActionDriverNotRegistered,
-            Msg::ActionDetailScmState,
-            Msg::ActionDetailIpcCheck,
-            Msg::ActionDetailHelperPid,
-            Msg::ActionDetailHelperReport,
-            Msg::ActionHelperReportReceived,
-            Msg::ActionHelperReportMissing,
-            Msg::ActionHelperReportRejected,
-            Msg::ActionNoteScmMismatch,
-            Msg::ActionNoteIpcMismatch,
-            Msg::ActionNoteReportMissing,
-            Msg::ActionNoteReportInvalid,
-            Msg::ActionNoteHelperTimeout,
-            Msg::ActionNoteHelperExited,
-            Msg::ActionInstallSuccessWithWarnings,
-            Msg::ActionDiscoveryWarning,
-        ];
-        for msg in all {
-            assert!(!text(Lang::En, msg).is_empty(), "{msg:?} En empty");
-            assert!(!text(Lang::Tr, msg).is_empty(), "{msg:?} Tr empty");
-            assert_ne!(
-                text(Lang::En, msg),
-                text(Lang::Tr, msg),
-                "{msg:?} untranslated"
-            );
+        fn language_independent(msg: Msg) -> bool {
+            matches!(msg, Msg::BrandName | Msg::OriginDisk | Msg::OriginNew)
+        }
+        for &msg in ALL {
+            let en = text(Lang::En, msg);
+            let tr = text(Lang::Tr, msg);
+            assert!(!en.is_empty(), "{msg:?} En empty");
+            assert!(!tr.is_empty(), "{msg:?} Tr empty");
+            if !language_independent(msg) {
+                assert_ne!(en, tr, "{msg:?} untranslated");
+            }
         }
     }
 
@@ -1848,6 +2005,42 @@ mod tests {
                 "C:\\Program Files\\Bosphorus\\WinDivert64.sys"
             )),
             "WinDivert sürücü yolu korumalı kurulum konumunun dışında: C:\\dist\\WinDivert64.sys (beklenen C:\\Program Files\\Bosphorus\\WinDivert64.sys). Diğer WinDivert uygulamalarını durdurup `service install` komutunu yeniden çalıştırın."
+        );
+    }
+
+    #[test]
+    fn approved_about_and_wording_corrections_are_in_the_catalog() {
+        assert_eq!(
+            text(Lang::En, Msg::MenuProfile),
+            "Discovery profile (view only)"
+        );
+        assert_eq!(
+            text(Lang::Tr, Msg::MenuProfile),
+            "Keşif profili (yalnızca görüntüle)"
+        );
+        assert_eq!(
+            with_test_lang(Lang::En, launcher_elevate_cancelled),
+            "Administrator permission was not granted.\nAction cancelled."
+        );
+        assert_eq!(
+            with_test_lang(Lang::Tr, launcher_elevate_cancelled),
+            "Yönetici izni verilmedi.\nİşlem iptal edildi."
+        );
+        assert_eq!(
+            with_test_lang(Lang::En, || err_quic_block_open("boom")),
+            "could not start QUIC blocking: boom"
+        );
+        assert_eq!(
+            with_test_lang(Lang::Tr, || err_quic_block_open("boom")),
+            "QUIC engellemesi başlatılamadı: boom"
+        );
+        assert!(
+            with_test_lang(Lang::Tr, || install_path_reparse_error("C:\\x"))
+                .contains("sembolik bağlantı veya kavşak (junction) gibi bir yönlendirme öğesi")
+        );
+        assert_eq!(
+            with_test_lang(Lang::Tr, || text(Lang::Tr, Msg::AboutTagline)),
+            "Kendini öğrenen DPI atlatma"
         );
     }
 
