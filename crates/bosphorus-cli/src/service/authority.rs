@@ -209,6 +209,12 @@ fn normalize_path(path: &Path) -> String {
 }
 
 pub fn is_protected_install_path_with_roots(path: &Path, roots: &[PathBuf]) -> bool {
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return false;
+    }
     let path = normalize_path(path);
     roots.iter().any(|root| {
         let root = normalize_path(root);
