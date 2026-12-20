@@ -17,9 +17,7 @@ pub fn run(secs: Option<u64>) -> anyhow::Result<()> {
     let h = match WinDivertHandle::open(c.as_c_str(), Layer::Network, 0, OpenFlags::new()) {
         Ok(h) => h,
         Err(DivertError::Open(e)) => {
-            anyhow::bail!(
-                "WinDivertOpen basarisiz: {e} — elevated (Yonetici) PowerShell'den calistirin"
-            )
+            anyhow::bail!("WinDivertOpen basarisiz: {e} — yonetici izni gerekir")
         }
         Err(e) => anyhow::bail!("WinDivertOpen basarisiz: {e}"),
     };

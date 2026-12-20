@@ -63,7 +63,7 @@ fn open(filter: &str, flags: OpenFlags) -> anyhow::Result<WinDivertHandle> {
         Ok(h) => Ok(h),
         Err(DivertError::Open(e)) => {
             let hint = match e.0 {
-                5 => "ERROR_ACCESS_DENIED — elevated (Yonetici) PowerShell'den calistirin",
+                5 => "ERROR_ACCESS_DENIED — yonetici izni gerekir",
                 2 => {
                     "ERROR_FILE_NOT_FOUND — WinDivert64.sys, WinDivert.dll ile ayni klasorde degil"
                 }

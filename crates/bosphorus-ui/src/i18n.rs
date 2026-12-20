@@ -860,8 +860,8 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, OriginDisk) => "disk",
         (En, OriginNew) => "new ",
         (Tr, OriginNew) => "new ",
-        (En, HintElevated) => " — run from an elevated (Administrator) PowerShell",
-        (Tr, HintElevated) => " — yönetici (Administrator) PowerShell'den çalıştırın",
+        (En, HintElevated) => " — administrator permission is required",
+        (Tr, HintElevated) => " — yönetici izni gerekir",
         (En, HintDriverColocated) => " — WinDivert64.sys is not in the same folder as WinDivert.dll",
         (Tr, HintDriverColocated) => " — WinDivert64.sys, WinDivert.dll ile aynı klasörde değil",
         (En, QuicBlockAll) => "QUIC: every HTTP/3 connection is refused, so everything falls back to TCP",
@@ -1791,10 +1791,10 @@ pub fn action_driver_path_outside_protected(path: &str, expected: &str) -> Strin
     let expected = sanitize_line(expected);
     match get() {
         Lang::En => format!(
-            "WinDivert driver path is outside the protected install folder: {path} (expected {expected}). Stop other WinDivert applications and run `service install` again with administrator permission."
+            "WinDivert driver path is outside the protected install folder: {path} (expected {expected}). Stop other WinDivert applications and run `service install` again."
         ),
         Lang::Tr => format!(
-            "WinDivert sürücü yolu korumalı kurulum klasörünün dışında: {path} (beklenen {expected}). Diğer WinDivert uygulamalarını durdurup `service install` komutunu yönetici izniyle yeniden çalıştırın."
+            "WinDivert sürücü yolu korumalı kurulum klasörünün dışında: {path} (beklenen {expected}). Diğer WinDivert uygulamalarını durdurup `service install` komutunu yeniden çalıştırın."
         ),
     }
 }
@@ -2191,7 +2191,7 @@ mod tests {
                 "C:\\dist\\WinDivert64.sys",
                 "C:\\Program Files\\Bosphorus\\WinDivert64.sys"
             )),
-            "WinDivert sürücü yolu korumalı kurulum klasörünün dışında: C:\\dist\\WinDivert64.sys (beklenen C:\\Program Files\\Bosphorus\\WinDivert64.sys). Diğer WinDivert uygulamalarını durdurup `service install` komutunu yönetici izniyle yeniden çalıştırın."
+            "WinDivert sürücü yolu korumalı kurulum klasörünün dışında: C:\\dist\\WinDivert64.sys (beklenen C:\\Program Files\\Bosphorus\\WinDivert64.sys). Diğer WinDivert uygulamalarını durdurup `service install` komutunu yeniden çalıştırın."
         );
         assert_eq!(
             with_test_lang(Lang::Tr, || action_driver_reset_blocked(

@@ -127,7 +127,7 @@ fn open(filter: &str, flags: OpenFlags) -> anyhow::Result<WinDivertHandle> {
     match WinDivertHandle::open(c.as_c_str(), Layer::Network, 0, flags) {
         Ok(h) => Ok(h),
         Err(DivertError::Open(e)) if e.0 == 5 => Err(anyhow::anyhow!(
-            "WinDivertOpen: ERROR_ACCESS_DENIED — elevated calistirin"
+            "WinDivertOpen: ERROR_ACCESS_DENIED — yonetici izni gerekir"
         )),
         Err(e) => Err(anyhow::anyhow!("WinDivertOpen basarisiz: {e}")),
     }

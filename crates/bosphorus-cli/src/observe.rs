@@ -32,7 +32,7 @@ pub fn run(secs: u64) -> anyhow::Result<()> {
     ) {
         Ok(h) => h,
         Err(DivertError::Open(e)) if e.0 == 5 => {
-            anyhow::bail!("WinDivertOpen: ERROR_ACCESS_DENIED — elevated (Yonetici) calistirin");
+            anyhow::bail!("WinDivertOpen: ERROR_ACCESS_DENIED — yonetici izni gerekir");
         }
         Err(e) => anyhow::bail!("WinDivertOpen basarisiz: {e}"),
     };
