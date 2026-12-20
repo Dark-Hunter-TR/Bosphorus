@@ -11,6 +11,7 @@ pub mod filter_check_screen;
 pub mod i18n;
 pub mod ipc;
 pub mod isp_lookup;
+pub mod keymap;
 pub mod launcher_inline;
 pub mod launcher_menu;
 pub mod paths;

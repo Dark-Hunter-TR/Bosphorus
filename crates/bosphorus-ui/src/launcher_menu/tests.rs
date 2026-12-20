@@ -90,9 +90,13 @@ fn tui_rows_and_roles_are_localized() {
 
 #[test]
 fn footer_and_prompt_are_stable() {
-    let tr_footer = with_test_lang(Lang::Tr, footer);
-    assert_eq!(tr_footer, "Yukarı/Aşağı gez  Enter seç  Q çık");
-    let en_footer = with_test_lang(Lang::En, footer);
-    assert_eq!(en_footer, "Up/Down move  Enter select  Q quit");
+    let tr_footer = with_test_lang(Lang::Tr, || {
+        crate::keymap::launcher_menu_footer().fitted_line(80)
+    });
+    assert_eq!(tr_footer.trim(), "Yukarı/Aşağı gez  Enter seç  q / Esc çık");
+    let en_footer = with_test_lang(Lang::En, || {
+        crate::keymap::launcher_menu_footer().fitted_line(80)
+    });
+    assert_eq!(en_footer.trim(), "Up/Down move  Enter select  q / Esc quit");
     assert_eq!(plain_prompt(), "\n  > ");
 }

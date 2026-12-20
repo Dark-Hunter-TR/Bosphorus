@@ -15,6 +15,7 @@ use crate::components::{
     Badge, Footer, Header, KeyValuePanel, LogExcerpt, MessageBox, MessageKind, Tone,
 };
 use crate::i18n::{self, Msg};
+use crate::keymap;
 use crate::theme::DARK;
 use crate::util::sanitize_line;
 
@@ -24,7 +25,6 @@ const LOGS_MIN_WIDTH: u16 = 76;
 const LOGS_MIN_HEIGHT: u16 = 20;
 const FULL_ROWS_MIN_WIDTH: u16 = 72;
 const FULL_ROWS_MIN_HEIGHT: u16 = 14;
-const DETAILS_KEY: &str = "d";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServiceState {
@@ -261,16 +261,9 @@ impl ServiceStatusScreen {
 
     fn footer(&self, show_details: bool) -> Footer {
         if show_details {
-            Footer::new([
-                (DETAILS_KEY, i18n::t(Msg::FooterBack)),
-                (i18n::t(Msg::KeyQEsc), i18n::t(Msg::FooterClose)),
-            ])
+            keymap::detail_footer()
         } else {
-            Footer::new([
-                (DETAILS_KEY, i18n::t(Msg::FooterDetails)),
-                (i18n::t(Msg::KeyQEsc), i18n::t(Msg::ServiceFooterQuit)),
-                ("r", i18n::t(Msg::ServiceFooterRefresh)),
-            ])
+            keymap::root_footer([keymap::details_hint(), keymap::refresh_hint()])
         }
     }
 
@@ -771,7 +764,8 @@ mod tests {
             en_details.contains("Service log: Access is denied."),
             "{en_details}"
         );
-        assert!(en_details.contains("d back"), "{en_details}");
+        assert!(en_details.contains("Esc back"), "{en_details}");
+        assert!(en_details.contains("q quit"), "{en_details}");
         assert!(!en_text.contains("Get-WinEvent"), "{en_text}");
 
         let tr = with_test_lang(Lang::Tr, || screen.rows());
@@ -803,7 +797,8 @@ mod tests {
             tr_details.contains("Hizmet günlüğü: Access is denied."),
             "{tr_details}"
         );
-        assert!(tr_details.contains("d geri"), "{tr_details}");
+        assert!(tr_details.contains("Esc geri"), "{tr_details}");
+        assert!(tr_details.contains("q çık"), "{tr_details}");
         assert!(!tr_text.contains("Get-WinEvent"), "{tr_text}");
         assert!(!tr_text.contains("Servis"), "{tr_text}");
         assert!(!tr_text.contains("yükselt"), "{tr_text}");

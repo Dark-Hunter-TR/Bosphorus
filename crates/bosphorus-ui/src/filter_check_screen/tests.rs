@@ -57,7 +57,7 @@ fn overview_renders_localized_steps_without_raw_text_by_default() {
     );
     assert!(en.contains("All filters accepted."), "{en}");
     assert!(en.contains("d details"), "{en}");
-    assert!(en.contains("q / Esc close"), "{en}");
+    assert!(en.contains("q / Esc quit"), "{en}");
     assert!(!en.contains("main-default-filter"), "{en}");
     assert!(!en.contains("dns_upstream"), "{en}");
     assert!(en.contains('+'), "ASCII border expected: {en}");
@@ -76,7 +76,7 @@ fn overview_renders_localized_steps_without_raw_text_by_default() {
     );
     assert!(tr.contains("Tüm filtreler kabul edildi."), "{tr}");
     assert!(tr.contains("d ayrıntılar"), "{tr}");
-    assert!(tr.contains("q / Esc kapat"), "{tr}");
+    assert!(tr.contains("q / Esc çık"), "{tr}");
     assert!(!tr.contains("main-default-filter"), "{tr}");
     assert!(!tr.contains("dns_upstream"), "{tr}");
 }
@@ -89,14 +89,14 @@ fn details_view_shows_raw_filters_errors_and_localized_navigation() {
     assert!(en.contains("main-default-filter"), "{en}");
     assert!(en.contains("quic-drop-all-filter"), "{en}");
     assert!(en.contains("config: dns_upstream is not supported"), "{en}");
-    assert!(en.contains("d back"), "{en}");
-    assert!(en.contains("q / Esc close"), "{en}");
+    assert!(en.contains("Esc back"), "{en}");
+    assert!(en.contains("q quit"), "{en}");
 
     let tr = with_test_lang(Lang::Tr, || render_text(&screen, false, 100, 30));
     assert!(tr.contains("Ayrıntılar"), "{tr}");
     assert!(tr.contains("config: dns_upstream is not supported"), "{tr}");
-    assert!(tr.contains("d geri"), "{tr}");
-    assert!(tr.contains("q / Esc kapat"), "{tr}");
+    assert!(tr.contains("Esc geri"), "{tr}");
+    assert!(tr.contains("q çık"), "{tr}");
 }
 
 #[test]

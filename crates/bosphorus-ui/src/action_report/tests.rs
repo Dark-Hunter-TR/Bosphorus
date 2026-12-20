@@ -135,7 +135,8 @@ fn details_and_notes_are_hidden_by_default_and_shown_on_demand() {
         detail_screen.contains("SCM state: Running"),
         "{detail_screen}"
     );
-    assert!(detail_screen.contains("d back"), "{detail_screen}");
+    assert!(detail_screen.contains("Esc back"), "{detail_screen}");
+    assert!(detail_screen.contains("q quit"), "{detail_screen}");
 
     let empty = ActionReport {
         action: "Stop service".into(),

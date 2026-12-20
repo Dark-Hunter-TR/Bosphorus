@@ -15,12 +15,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::components::{Badge, Footer, Header, LogExcerpt, MessageKind, Step, StepList, Tone};
 use crate::i18n::{self, Msg};
+use crate::keymap;
 use crate::theme::DARK;
 use crate::util::sanitize_line;
 
 const MIN_WIDTH: u16 = 60;
 const MIN_HEIGHT: u16 = 12;
-const DETAILS_KEY: &str = "d";
 const PLAIN_DETAIL_WIDTH: u16 = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,15 +96,11 @@ impl ActionReport {
     }
 
     fn footer(&self, show_details: bool) -> Footer {
-        let details_label = if show_details {
-            i18n::t(Msg::FooterBack)
+        if show_details {
+            keymap::detail_footer()
         } else {
-            i18n::t(Msg::FooterDetails)
-        };
-        Footer::new([
-            (DETAILS_KEY, details_label),
-            (i18n::t(Msg::KeyQEsc), i18n::t(Msg::ServiceFooterQuit)),
-        ])
+            keymap::root_footer([keymap::details_hint()])
+        }
     }
 
     pub fn summary_text(&self) -> String {

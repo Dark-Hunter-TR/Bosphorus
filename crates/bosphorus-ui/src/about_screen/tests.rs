@@ -62,7 +62,7 @@ fn about_screen_renders_localized_header_panels_paths_and_footer() {
     assert!(en.contains("Selective blocking"), "{en}");
     assert!(en.contains("DoH poison guard"), "{en}");
     assert!(en.contains("d details"), "{en}");
-    assert!(en.contains("q / Esc close"), "{en}");
+    assert!(en.contains("q / Esc quit"), "{en}");
     assert!(en.contains('+'), "ASCII border expected: {en}");
 
     let tr = with_test_lang(Lang::Tr, || render_text(&screen, false, 90, 24));
@@ -83,7 +83,7 @@ fn about_screen_renders_localized_header_panels_paths_and_footer() {
     assert!(tr.contains("DNS koruması"), "{tr}");
     assert!(tr.contains("DoH zehirlenme koruması"), "{tr}");
     assert!(tr.contains("d ayrıntılar"), "{tr}");
-    assert!(tr.contains("q / Esc kapat"), "{tr}");
+    assert!(tr.contains("q / Esc çık"), "{tr}");
     assert!(!tr.contains("Self-learning"), "{tr}");
 }
 
@@ -96,14 +96,14 @@ fn details_view_is_localized_and_uses_back_hint() {
     assert!(en.contains("Details"), "{en}");
     assert!(en.contains(r"C:\ProgramData\Bosphorus\logs"), "{en}");
     assert!(en.contains("All TCP ports"), "{en}");
-    assert!(en.contains("d back"), "{en}");
-    assert!(en.contains("q / Esc close"), "{en}");
+    assert!(en.contains("Esc back"), "{en}");
+    assert!(en.contains("q quit"), "{en}");
     let tr = with_test_lang(Lang::Tr, || {
         render_text_with_details(&screen, false, 100, 24, true)
     });
     assert!(tr.contains("Ayrıntılar"), "{tr}");
-    assert!(tr.contains("d geri"), "{tr}");
-    assert!(tr.contains("q / Esc kapat"), "{tr}");
+    assert!(tr.contains("Esc geri"), "{tr}");
+    assert!(tr.contains("q çık"), "{tr}");
 }
 
 #[test]

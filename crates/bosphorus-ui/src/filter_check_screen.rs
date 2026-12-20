@@ -11,12 +11,12 @@ use ratatui::Frame;
 
 use crate::components::{Footer, Header, LogExcerpt, Step, StepList, StepStatus, Tone};
 use crate::i18n::{self, Msg};
+use crate::keymap;
 use crate::theme::DARK;
 use crate::util::sanitize_line;
 
 const MIN_WIDTH: u16 = 64;
 const MIN_HEIGHT: u16 = 18;
-const DETAILS_KEY: &str = "d";
 const PLAIN_DETAIL_WIDTH: u16 = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,15 +171,9 @@ impl FilterCheckScreen {
 
     fn footer(&self) -> Footer {
         if self.show_details {
-            Footer::new([
-                (DETAILS_KEY, i18n::t(Msg::FooterBack)),
-                (i18n::t(Msg::KeyQEsc), i18n::t(Msg::FooterClose)),
-            ])
+            keymap::detail_footer()
         } else {
-            Footer::new([
-                (DETAILS_KEY, i18n::t(Msg::FooterDetails)),
-                (i18n::t(Msg::KeyQEsc), i18n::t(Msg::FooterClose)),
-            ])
+            keymap::root_footer([keymap::details_hint()])
         }
     }
 

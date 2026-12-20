@@ -416,31 +416,127 @@ impl MessageBox {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HintPriority {
+    /// Screen-specific hint; dropped first on narrow terminals.
+    Optional,
+    /// Back/quit hints; kept as long as possible on narrow terminals.
+    Essential,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FooterHint {
+    pub keys: Vec<String>,
+    pub label: String,
+    pub priority: HintPriority,
+}
+
+impl FooterHint {
+    pub fn new(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            keys: vec![key.into()],
+            label: label.into(),
+            priority: HintPriority::Optional,
+        }
+    }
+
+    pub fn with_priority(mut self, priority: HintPriority) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    pub fn essential(self) -> Self {
+        self.with_priority(HintPriority::Essential)
+    }
+
+    fn rendered_key(&self) -> String {
+        self.keys.join(" / ")
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Footer {
-    pub hints: Vec<(String, String)>,
+    pub hints: Vec<FooterHint>,
 }
 
 impl Footer {
     pub fn new(hints: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>) -> Self {
-        Self {
-            hints: hints
+        Self::from_hints(
+            hints
                 .into_iter()
-                .map(|(k, v)| (k.into(), v.into()))
-                .collect(),
+                .map(|(k, v)| FooterHint::new(k.into(), v.into())),
+        )
+    }
+
+    /// Build a footer with same-action keys merged (`q / Esc quit`) and
+    /// screen-specific hints marked optional so narrow terminals drop them
+    /// before back/quit hints.
+    pub fn from_hints(hints: impl IntoIterator<Item = FooterHint>) -> Self {
+        let mut merged: Vec<FooterHint> = Vec::new();
+        for hint in hints {
+            if hint.keys.is_empty() && hint.label.is_empty() {
+                continue;
+            }
+            if let Some(existing) = merged.iter_mut().find(|h| h.label == hint.label) {
+                existing.keys.extend(hint.keys);
+                if hint.priority > existing.priority {
+                    existing.priority = hint.priority;
+                }
+            } else {
+                merged.push(hint);
+            }
+        }
+        Self { hints: merged }
+    }
+
+    /// Fit the footer to `width` columns: same-action keys are already merged,
+    /// optional screen-specific hints are dropped first, and essential
+    /// back/quit hints are kept as long as possible before truncation.
+    pub fn fitted_line(&self, width: u16) -> String {
+        self.render_line(width)
+    }
+
+    fn render_line(&self, width: u16) -> String {
+        let max = width as usize;
+        let mut chosen = self.hints.clone();
+        loop {
+            let body = chosen
+                .iter()
+                .map(|hint| {
+                    format!(
+                        "{} {}",
+                        sanitize_line(&hint.rendered_key()),
+                        sanitize_line(&hint.label)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("  ");
+            let line = if body.is_empty() {
+                String::new()
+            } else {
+                format!(" {body} ")
+            };
+            if line.chars().count() <= max {
+                return line;
+            }
+            if let Some(index) = chosen
+                .iter()
+                .rposition(|hint| hint.priority == HintPriority::Optional)
+            {
+                chosen.remove(index);
+                continue;
+            }
+            return truncate_chars(&line, max);
         }
     }
 
     pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
-        let text = self
-            .hints
-            .iter()
-            .map(|(key, label)| format!("{} {}", sanitize_line(key), sanitize_line(label)))
-            .collect::<Vec<_>>()
-            .join("  ");
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                format!(" {text} "),
+                self.render_line(area.width),
                 Style::default().fg(theme.muted).bg(theme.bg),
             ))),
             area,
@@ -451,6 +547,21 @@ impl Footer {
     pub fn plain_lines(&self) -> Vec<String> {
         Vec::new()
     }
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    if max <= 1 {
+        return s.chars().take(1).collect();
+    }
+    let mut out: String = s.chars().take(max - 1).collect();
+    out.push('~');
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

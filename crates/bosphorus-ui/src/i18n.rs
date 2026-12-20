@@ -150,7 +150,6 @@ define_catalog_msgs! {
     NoSiteLogs,
     LogsNeedElevation,
     NoLiveLogs,
-    FooterKeys,
     HelpTitle,
     HelpSectionNavigation,
     HelpMove,
@@ -178,7 +177,6 @@ define_catalog_msgs! {
     PlainLogsTitle,
     PlainSelectPrompt,
     PlainContinuePrompt,
-    MenuFooter,
     PlainLiveService,
     PlainLiveEngine,
     PlainConnecting,
@@ -367,8 +365,23 @@ define_catalog_msgs! {
     FooterDetails,
     ActionDetailVerification,
     FooterBack,
-    FooterClose,
-    KeyQEsc,
+    KeyMove,
+    KeyTab,
+    KeyEnter,
+    KeyLogs,
+    KeyElevate,
+    KeyDetails,
+    KeyRefresh,
+    KeyHelp,
+    KeyQ,
+    KeyEsc,
+    FooterMove,
+    FooterPane,
+    FooterOpen,
+    FooterLogs,
+    FooterElevate,
+    FooterSelect,
+    FooterHelp,
     RoleAdministrator,
     RoleStandardUser,
     MenuHintRunOnce,
@@ -502,12 +515,6 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, NoLiveLogs) => {
             "Canlı motor günlüğü yok. Günlük akışı için motoru veya hizmeti başlatın."
         }
-        (En, FooterKeys) => {
-            " Up/Down move  Tab pane  Enter open  Esc back  a logs  E elevate  r refresh  d details  ? help  q quit "
-        }
-        (Tr, FooterKeys) => {
-            " Yukarı/Aşağı gez  Tab bölme  Enter aç  Esc geri  a günlük  E yönetici izni  r yenile  d ayrıntılar  ? yardım  q çık "
-        }
         (En, HelpTitle) => "Keyboard & mouse",
         (Tr, HelpTitle) => "Klavye ve fare",
         (En, HelpSectionNavigation) => "Navigation",
@@ -518,8 +525,8 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, HelpTab) => "  Tab / Shift-Tab    bölme değiştir: İSS'ler -> Alan adları -> Günlükler",
         (En, HelpEnter) => "  Enter              open ISP detail / focus next pane",
         (Tr, HelpEnter) => "  Enter              İSS ayrıntısını aç / sonraki bölmeye geç",
-        (En, HelpEsc) => "  Esc                back to ISP list",
-        (Tr, HelpEsc) => "  Esc                İSS listesine dön",
+        (En, HelpEsc) => "  Esc                back one layer / close screen",
+        (Tr, HelpEsc) => "  Esc                bir katman geri / ekranı kapat",
         (En, HelpPage) => "  PgUp/PgDn Home/End move by page / jump",
         (Tr, HelpPage) => "  PgUp/PgDn Home/End sayfa sayfa taşı / başa-sona git",
         (En, HelpMouse) => "  Mouse              click ISP or site row, wheel scrolls",
@@ -534,8 +541,8 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, HelpRefresh) => "  r                  profil depolarını şimdi yeniden tara",
         (En, HelpDetails) => "  d                  show technical details",
         (Tr, HelpDetails) => "  d                  teknik ayrıntıları göster",
-        (En, HelpQuit) => "  q or Ctrl-C        quit",
-        (Tr, HelpQuit) => "  q veya Ctrl-C      çık",
+        (En, HelpQuit) => "  q / Ctrl-C         close screen / quit program",
+        (Tr, HelpQuit) => "  q / Ctrl-C         ekranı kapat / programdan çık",
         (En, HelpSectionNotes) => "Viewer notes",
         (Tr, HelpSectionNotes) => "Görüntüleyici notları",
         (En, HelpNoteLabels) => "  Detected ISP labels are cached display metadata only.",
@@ -560,10 +567,8 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, PlainLogsTitle) => "Günlükler:",
         (En, PlainSelectPrompt) => "Select ISP number for detail (q to quit): ",
         (Tr, PlainSelectPrompt) => "Ayrıntı için İSS numarasını seçin (çıkmak için q): ",
-        (En, PlainContinuePrompt) => "Press Enter to continue...",
-        (Tr, PlainContinuePrompt) => "Devam etmek için Enter'a basın...",
-        (En, MenuFooter) => "Up/Down move  Enter select  Q quit",
-        (Tr, MenuFooter) => "Yukarı/Aşağı gez  Enter seç  Q çık",
+        (En, PlainContinuePrompt) => "Press Enter to continue (q to quit): ",
+        (Tr, PlainContinuePrompt) => "Devam etmek için Enter'a basın (çıkmak için q): ",
         (En, PlainLiveService) => "live service",
         (Tr, PlainLiveService) => "canlı hizmet",
         (En, PlainLiveEngine) => "live engine",
@@ -979,10 +984,40 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, FooterDetails) => "ayrıntılar",
         (En, FooterBack) => "back",
         (Tr, FooterBack) => "geri",
-        (En, FooterClose) => "close",
-        (Tr, FooterClose) => "kapat",
-        (En, KeyQEsc) => "q / Esc",
-        (Tr, KeyQEsc) => "q / Esc",
+        (En, KeyMove) => "Up/Down",
+        (Tr, KeyMove) => "Yukarı/Aşağı",
+        (En, KeyTab) => "Tab",
+        (Tr, KeyTab) => "Tab",
+        (En, KeyEnter) => "Enter",
+        (Tr, KeyEnter) => "Enter",
+        (En, KeyLogs) => "a",
+        (Tr, KeyLogs) => "a",
+        (En, KeyElevate) => "E",
+        (Tr, KeyElevate) => "E",
+        (En, KeyDetails) => "d",
+        (Tr, KeyDetails) => "d",
+        (En, KeyRefresh) => "r",
+        (Tr, KeyRefresh) => "r",
+        (En, KeyHelp) => "?",
+        (Tr, KeyHelp) => "?",
+        (En, KeyQ) => "q",
+        (Tr, KeyQ) => "q",
+        (En, KeyEsc) => "Esc",
+        (Tr, KeyEsc) => "Esc",
+        (En, FooterMove) => "move",
+        (Tr, FooterMove) => "gez",
+        (En, FooterPane) => "pane",
+        (Tr, FooterPane) => "bölme",
+        (En, FooterOpen) => "open",
+        (Tr, FooterOpen) => "aç",
+        (En, FooterLogs) => "logs",
+        (Tr, FooterLogs) => "günlük",
+        (En, FooterElevate) => "elevate",
+        (Tr, FooterElevate) => "yönetici izni",
+        (En, FooterSelect) => "select",
+        (Tr, FooterSelect) => "seç",
+        (En, FooterHelp) => "help",
+        (Tr, FooterHelp) => "yardım",
         (En, RoleAdministrator) => "Administrator",
         (Tr, RoleAdministrator) => "Yönetici",
         (En, RoleStandardUser) => "Standard user",
@@ -2098,7 +2133,18 @@ mod tests {
         fn language_independent(msg: Msg) -> bool {
             matches!(
                 msg,
-                Msg::BrandName | Msg::OriginDisk | Msg::OriginNew | Msg::KeyQEsc
+                Msg::BrandName
+                    | Msg::OriginDisk
+                    | Msg::OriginNew
+                    | Msg::KeyTab
+                    | Msg::KeyEnter
+                    | Msg::KeyLogs
+                    | Msg::KeyElevate
+                    | Msg::KeyDetails
+                    | Msg::KeyRefresh
+                    | Msg::KeyHelp
+                    | Msg::KeyQ
+                    | Msg::KeyEsc
             )
         }
         for &msg in ALL {

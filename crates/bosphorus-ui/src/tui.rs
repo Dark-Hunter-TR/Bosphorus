@@ -3,7 +3,7 @@
 //! All engine/network access happens in a background worker. The render loop
 //! only reads an in-memory snapshot and never waits on IPC, files or lookup.
 
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, MouseButton, MouseEventKind,
+    MouseButton, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -27,9 +27,9 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 
-use crate::components::Footer;
 use crate::i18n::{self, Msg};
 use crate::ipc::{self, IpcError};
+use crate::keymap::{self, Action as KeyAction, Layer as KeyLayer};
 use crate::paths::stores_with_override;
 use crate::profiles::scan_stores;
 use crate::theme::DARK;
@@ -498,41 +498,43 @@ impl App {
         }
         self.dirty = true;
         self.flash = None;
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
-            self.exit = true;
-            return;
-        }
+        let mut layers = vec![KeyLayer::Screen];
         if self.help {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('?') => self.help = false,
-                KeyCode::Char('d') | KeyCode::Char('D') => {
-                    self.help = false;
-                    self.details = true;
-                }
-                KeyCode::Char('q') => self.help = false,
-                KeyCode::Char('Q') => self.exit = true,
-                _ => {}
-            }
-            return;
+            layers.push(KeyLayer::Help);
+        } else if self.details {
+            layers.push(KeyLayer::Details);
         }
-        if self.details {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('d') | KeyCode::Char('D') => self.details = false,
-                KeyCode::Char('?') => {
-                    self.details = false;
-                    self.help = true;
-                }
-                KeyCode::Char('q') | KeyCode::Char('Q') => self.exit = true,
-                _ => {}
+        let overlay = self.help || self.details;
+        match keymap::resolve(&layers, &key) {
+            KeyAction::Quit => {
+                self.exit = true;
+                return;
             }
+            KeyAction::Back => {
+                if self.help {
+                    self.help = false;
+                } else if self.details {
+                    self.details = false;
+                }
+                return;
+            }
+            KeyAction::ToggleHelp => {
+                self.details = false;
+                self.help = true;
+                return;
+            }
+            KeyAction::ToggleDetails => {
+                self.help = false;
+                self.details = true;
+                return;
+            }
+            KeyAction::Input => return,
+            KeyAction::Pass => {}
+        }
+        if overlay {
             return;
         }
         match key.code {
-            KeyCode::Char('q') | KeyCode::Char('Q') => self.exit = true,
-            KeyCode::Char('c') if ctrl => self.exit = true,
-            KeyCode::Char('?') => self.help = true,
-            KeyCode::Char('d') | KeyCode::Char('D') => self.details = true,
             KeyCode::Char('a') | KeyCode::Char('A') => {
                 self.logs_all = !self.logs_all;
                 self.log_scroll = 0;
@@ -560,13 +562,6 @@ impl App {
                     Focus::Isps => Focus::Logs,
                     Focus::Sites => Focus::Isps,
                     Focus::Logs => Focus::Sites,
-                }
-            }
-            KeyCode::Esc => {
-                if self.focus == Focus::Isps {
-                    self.exit = false;
-                } else {
-                    self.focus = Focus::Isps;
                 }
             }
             KeyCode::Enter => {
@@ -1477,14 +1472,7 @@ impl App {
     }
 
     fn draw_footer(&self, frame: &mut Frame, area: Rect) {
-        let hint = i18n::t(Msg::FooterKeys);
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                truncate(hint, area.width as usize),
-                Style::default().fg(DARK.muted).bg(DARK.bg),
-            ))),
-            area,
-        );
+        keymap::profile_viewer_footer().render(frame, area, &DARK);
     }
 
     fn draw_help(&self, frame: &mut Frame, area: Rect) {
@@ -1592,11 +1580,7 @@ impl App {
                 .wrap(Wrap { trim: true }),
             chunks[0],
         );
-        Footer::new([
-            ("d", i18n::t(Msg::FooterBack)),
-            (i18n::t(Msg::KeyQEsc), i18n::t(Msg::FooterClose)),
-        ])
-        .render(frame, chunks[1], &DARK);
+        keymap::detail_footer().render(frame, chunks[1], &DARK);
     }
 }
 
@@ -1879,6 +1863,91 @@ fn plain_text(
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlainSelect {
+    Quit,
+    Invalid,
+    Show(usize),
+}
+
+/// Classify one line from the interactive plain profile prompt: `q` quits,
+/// valid ISP numbers open detail, and empty/invalid input re-prompts.
+fn classify_plain_select(line: &str, isp_count: usize) -> PlainSelect {
+    let trimmed = line.trim();
+    if keymap::is_plain_quit(trimmed) {
+        return PlainSelect::Quit;
+    }
+    match trimmed.parse::<usize>() {
+        Ok(n) if n >= 1 && n <= isp_count => PlainSelect::Show(n - 1),
+        _ => PlainSelect::Invalid,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlainContinue {
+    Continue,
+    Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlainPause {
+    Continue,
+    Quit,
+    Invalid,
+}
+
+/// Classify one line from the plain detail pause: Enter continues, `q` quits,
+/// and other input re-prompts.
+fn classify_plain_pause(line: &str) -> PlainPause {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        PlainPause::Continue
+    } else if keymap::is_plain_quit(trimmed) {
+        PlainPause::Quit
+    } else {
+        PlainPause::Invalid
+    }
+}
+
+fn read_plain_line<R: BufRead>(reader: &mut R) -> Option<String> {
+    let mut line = String::new();
+    match reader.read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line),
+    }
+}
+
+/// Read the next profile choice: print the prompt before every read, re-prompt
+/// on empty/invalid input, and return `None` when stdin closes (quit).
+fn next_plain_select<R: BufRead>(
+    reader: &mut R,
+    isp_count: usize,
+    mut prompt: impl FnMut(),
+) -> Option<PlainSelect> {
+    loop {
+        prompt();
+        let line = read_plain_line(reader)?;
+        match classify_plain_select(&line, isp_count) {
+            PlainSelect::Invalid => continue,
+            other => return Some(other),
+        }
+    }
+}
+
+/// Read the detail pause: re-prompt on invalid input, and return `None` on
+/// EOF/closed stdin so the caller exits the loop.
+fn next_plain_pause<R: BufRead>(reader: &mut R, mut prompt: impl FnMut()) -> Option<PlainContinue> {
+    loop {
+        prompt();
+        let line = read_plain_line(reader)?;
+        match classify_plain_pause(&line) {
+            PlainPause::Invalid => continue,
+            PlainPause::Continue => return Some(PlainContinue::Continue),
+            PlainPause::Quit => return Some(PlainContinue::Quit),
+        }
+    }
+}
+
 fn run_plain(opts: TuiOptions) -> anyhow::Result<()> {
     let stores = stores_with_override(opts.profile_dir_override.as_deref());
     let shared = Arc::new(Shared::new(opts.service_installed, opts.elevated));
@@ -1905,7 +1974,9 @@ fn run_plain(opts: TuiOptions) -> anyhow::Result<()> {
         drop(worker);
         return Ok(());
     }
-    loop {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    'screens: loop {
         {
             let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             view = st.view.clone();
@@ -1916,40 +1987,38 @@ fn run_plain(opts: TuiOptions) -> anyhow::Result<()> {
             "\x1b[2J\x1b[H{}",
             plain_text(&view, &conn, &logs, None, opts.mask_public_ip)
         );
-        print!("\n{}", i18n::t(Msg::PlainSelectPrompt));
-        let _ = io::stdout().flush();
-        let mut line = String::new();
-        if io::stdin().read_line(&mut line).is_err() {
-            break;
+        let choice = next_plain_select(&mut input, view.isps.len(), || {
+            print!("\n{}", i18n::t(Msg::PlainSelectPrompt));
+            let _ = io::stdout().flush();
+        });
+        let idx = match choice {
+            None | Some(PlainSelect::Quit) => break,
+            Some(PlainSelect::Show(idx)) => idx,
+            Some(PlainSelect::Invalid) => unreachable!("invalid input is re-prompted"),
+        };
+        {
+            let mut desired = shared.desired.lock().unwrap_or_else(|e| e.into_inner());
+            let sites = flatten_sites(&view.isps[idx]);
+            desired.log_site = sites.first().map(|(_, s)| s.host.clone());
         }
-        let trimmed = line.trim();
-        if trimmed.eq_ignore_ascii_case("q") {
-            break;
+        thread::sleep(Duration::from_millis(600));
+        {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            view = st.view.clone();
+            conn = st.connection.clone();
+            logs = st.logs.clone();
         }
-        if let Ok(n) = trimmed.parse::<usize>() {
-            if n >= 1 && n <= view.isps.len() {
-                let idx = n - 1;
-                {
-                    let mut desired = shared.desired.lock().unwrap_or_else(|e| e.into_inner());
-                    let sites = flatten_sites(&view.isps[idx]);
-                    desired.log_site = sites.first().map(|(_, s)| s.host.clone());
-                }
-                thread::sleep(Duration::from_millis(600));
-                {
-                    let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                    view = st.view.clone();
-                    conn = st.connection.clone();
-                    logs = st.logs.clone();
-                }
-                print!(
-                    "\x1b[2J\x1b[H{}",
-                    plain_text(&view, &conn, &logs, Some(idx), opts.mask_public_ip)
-                );
-                print!("\n{}", i18n::t(Msg::PlainContinuePrompt));
-                let _ = io::stdout().flush();
-                let mut pause = String::new();
-                let _ = io::stdin().read_line(&mut pause);
-            }
+        print!(
+            "\x1b[2J\x1b[H{}",
+            plain_text(&view, &conn, &logs, Some(idx), opts.mask_public_ip)
+        );
+        let paused = next_plain_pause(&mut input, || {
+            print!("\n{}", i18n::t(Msg::PlainContinuePrompt));
+            let _ = io::stdout().flush();
+        });
+        match paused {
+            None | Some(PlainContinue::Quit) => break 'screens,
+            Some(PlainContinue::Continue) => {}
         }
     }
     shared.stop.store(true, Ordering::SeqCst);
@@ -1957,7 +2026,7 @@ fn run_plain(opts: TuiOptions) -> anyhow::Result<()> {
     Ok(())
 }
 
-use crate::launcher_menu::{self, MenuRow};
+use crate::launcher_menu::MenuRow;
 
 /// Modern dark-first menu used by the Windows launcher. Returns the selected
 /// index, or `None` when the user quits with q/Esc. The caller handles the
@@ -2067,8 +2136,8 @@ pub fn run_menu(
                         Style::default().fg(DARK.muted),
                     )),
                     Line::from(Span::styled(
-                        format!("  {}", launcher_menu::footer()),
-                        Style::default().fg(DARK.muted),
+                        keymap::launcher_menu_footer().fitted_line(chunks[2].width),
+                        Style::default().fg(DARK.muted).bg(DARK.panel),
                     )),
                 ];
                 frame.render_widget(
@@ -2078,18 +2147,23 @@ pub fn run_menu(
             })?;
             if event::poll(Duration::from_millis(120))? {
                 match event::read()? {
-                    Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
-                        KeyCode::Up | KeyCode::Char('k') => {
-                            selected =
-                                (selected + rows.len().saturating_sub(1)) % rows.len().max(1);
+                    Event::Key(k) if k.kind != KeyEventKind::Release => {
+                        match keymap::resolve(&[KeyLayer::LauncherMenu], &k) {
+                            KeyAction::Quit => return Ok(None),
+                            KeyAction::Pass => match k.code {
+                                KeyCode::Up | KeyCode::Char('k') => {
+                                    selected = (selected + rows.len().saturating_sub(1))
+                                        % rows.len().max(1);
+                                }
+                                KeyCode::Down | KeyCode::Char('j') => {
+                                    selected = (selected + 1) % rows.len().max(1);
+                                }
+                                KeyCode::Enter => return Ok(Some(selected)),
+                                _ => {}
+                            },
+                            _ => {}
                         }
-                        KeyCode::Down | KeyCode::Char('j') => {
-                            selected = (selected + 1) % rows.len().max(1);
-                        }
-                        KeyCode::Enter => return Ok(Some(selected)),
-                        KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => return Ok(None),
-                        _ => {}
-                    },
+                    }
                     Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
                         if let Some((_, idx)) = hits.iter().find(|(r, _)| {
                             m.column >= r.x
@@ -2516,10 +2590,13 @@ mod tests {
         assert!(rich.contains("administrator permission"), "{rich}");
         assert!(rich.contains("d details"), "{rich}");
         assert!(rich.contains("? help"), "{rich}");
+        assert!(rich.contains("q / Esc quit"), "{rich}");
         let help = with_test_lang(Lang::En, || {
             render_to_text_help(&view, &conn, &[], true, false, true, false)
         });
         assert!(help.contains("Keyboard & mouse"), "{help}");
+        assert!(help.contains("back one layer / close screen"), "{help}");
+        assert!(help.contains("close screen / quit program"), "{help}");
         assert!(!help.contains("Detail: Access is denied."), "{help}");
         assert!(!help.contains(raw), "{help}");
         let details = with_test_lang(Lang::En, || {
@@ -2527,7 +2604,8 @@ mod tests {
         });
         assert!(details.contains("Details"), "{details}");
         assert!(details.contains("Detail: Access is denied."), "{details}");
-        assert!(details.contains("d back"), "{details}");
+        assert!(details.contains("Esc back"), "{details}");
+        assert!(details.contains("q quit"), "{details}");
         let plain = with_test_lang(Lang::En, || plain_text(&view, &conn, &[], None, false));
         assert!(!plain.contains(raw), "raw error leaked into plain: {plain}");
         assert!(
@@ -2635,5 +2713,175 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("SAVED PROFILES"), "{text}");
+    }
+
+    #[test]
+    fn plain_loops_reprompt_on_empty_input_and_stop_on_closed_stdin() {
+        use std::io::Cursor;
+
+        let mut reader = Cursor::new(b"\n\n".to_vec());
+        let mut prompts = 0;
+        let select = next_plain_select(&mut reader, 2, || prompts += 1);
+        assert_eq!(select, None);
+        assert_eq!(
+            prompts, 3,
+            "two empty lines re-prompt twice, then EOF quits the loop"
+        );
+
+        let mut reader = Cursor::new(b"bad\n1\n".to_vec());
+        let mut prompts = 0;
+        let select = next_plain_select(&mut reader, 2, || prompts += 1);
+        assert_eq!(select, Some(PlainSelect::Show(0)));
+        assert_eq!(prompts, 2);
+
+        let mut reader = Cursor::new(b"3\nq\n".to_vec());
+        let mut prompts = 0;
+        let select = next_plain_select(&mut reader, 2, || prompts += 1);
+        assert_eq!(select, Some(PlainSelect::Quit));
+        assert_eq!(prompts, 2);
+
+        let mut reader = Cursor::new(b"\n".to_vec());
+        let mut prompts = 0;
+        let paused = next_plain_pause(&mut reader, || prompts += 1);
+        assert_eq!(paused, Some(PlainContinue::Continue));
+        assert_eq!(prompts, 1);
+
+        let mut reader = Cursor::new(b"maybe\n\n".to_vec());
+        let mut prompts = 0;
+        let paused = next_plain_pause(&mut reader, || prompts += 1);
+        assert_eq!(paused, Some(PlainContinue::Continue));
+        assert_eq!(prompts, 2, "invalid pause input re-prompts");
+
+        let mut reader = Cursor::new(Vec::new());
+        let mut prompts = 0;
+        let paused = next_plain_pause(&mut reader, || prompts += 1);
+        assert_eq!(paused, None);
+        assert_eq!(prompts, 1, "closed stdin ends the pause loop");
+
+        let mut reader = Cursor::new(b"q\n".to_vec());
+        assert_eq!(
+            next_plain_pause(&mut reader, || {}),
+            Some(PlainContinue::Quit)
+        );
+    }
+
+    #[test]
+    fn profile_viewer_keys_follow_shared_map() {
+        use crate::i18n::{with_test_lang, Lang};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        with_test_lang(Lang::En, || {
+            let shared = Arc::new(Shared::new(false, true));
+            let new_app = || {
+                App::new(
+                    Arc::clone(&shared),
+                    TuiOptions {
+                        ascii: true,
+                        plain: false,
+                        mask_public_ip: false,
+                        profile_dir_override: None,
+                        service_installed: false,
+                        elevated: true,
+                        request_elevation: None,
+                    },
+                )
+            };
+            let press = |app: &mut App, code: KeyCode| {
+                app.handle_key(KeyEvent::new(code, KeyModifiers::empty()));
+            };
+
+            let mut app = new_app();
+            press(&mut app, KeyCode::Enter);
+            assert!(!app.exit, "Enter no longer closes the screen");
+            press(&mut app, KeyCode::Char('?'));
+            assert!(app.help && !app.details);
+            press(&mut app, KeyCode::Esc);
+            assert!(!app.help && !app.exit, "Esc closes help only");
+            press(&mut app, KeyCode::Char('d'));
+            assert!(app.details && !app.help);
+            press(&mut app, KeyCode::Char('d'));
+            assert!(!app.details && !app.exit, "d goes back from details");
+            press(&mut app, KeyCode::Char('q'));
+            assert!(app.exit, "q closes the profile viewer");
+
+            let mut app = new_app();
+            press(&mut app, KeyCode::Esc);
+            assert!(app.exit, "Esc at top level closes the profile viewer");
+
+            let mut app = new_app();
+            press(&mut app, KeyCode::Char('?'));
+            press(&mut app, KeyCode::Char('q'));
+            assert!(app.exit, "q quits from the help overlay");
+
+            let mut app = new_app();
+            press(&mut app, KeyCode::Char('d'));
+            press(&mut app, KeyCode::Char('q'));
+            assert!(app.exit, "q quits from the details overlay");
+        });
+    }
+
+    #[test]
+    fn mouse_clicks_and_wheel_still_drive_selection_and_scroll() {
+        use crate::i18n::{with_test_lang, Lang};
+        use crossterm::event::{MouseButton, MouseEventKind};
+
+        with_test_lang(Lang::En, || {
+            let view = sample_view();
+            let conn = ConnectionView {
+                state: ConnectionState::Live(LiveSource::Service),
+                service_installed: true,
+                elevated: true,
+                notice: None,
+                detail: None,
+            };
+            let logs: Vec<String> = (0..60).map(|i| format!("[live] line {i}")).collect();
+            let shared = Arc::new(Shared::new(false, true));
+            {
+                let mut st = shared.state.lock().unwrap();
+                st.view = view.clone();
+                st.connection = conn.clone();
+                st.logs = logs.clone();
+            }
+            let mut app = App::new(
+                Arc::clone(&shared),
+                TuiOptions {
+                    ascii: true,
+                    plain: false,
+                    mask_public_ip: false,
+                    profile_dir_override: None,
+                    service_installed: false,
+                    elevated: true,
+                    request_elevation: None,
+                },
+            );
+            app.validate_selection(&view);
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(140, 34)).unwrap();
+            terminal.draw(|f| app.draw(f, &view, &conn, &logs)).unwrap();
+
+            let logs_rect = app.last_logs_rect;
+            app.handle_mouse(MouseEventKind::ScrollUp, logs_rect.x + 1, logs_rect.y + 1);
+            assert_eq!(app.focus, Focus::Logs);
+            assert_eq!(app.log_scroll, 3);
+            app.handle_mouse(MouseEventKind::ScrollDown, logs_rect.x + 1, logs_rect.y + 1);
+            assert_eq!(app.log_scroll, 0);
+
+            let site_rect = app
+                .hits
+                .iter()
+                .find(|hit| matches!(hit.kind, HitKind::Site(0)))
+                .expect("site hit")
+                .rect;
+            app.handle_mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                site_rect.x + 1,
+                site_rect.y,
+            );
+            assert_eq!(app.focus, Focus::Sites);
+            assert_eq!(app.selected_site, 0);
+
+            let sidebar = app.last_sidebar_rect;
+            app.handle_mouse(MouseEventKind::ScrollUp, sidebar.x + 1, sidebar.y + 1);
+            assert_eq!(app.focus, Focus::Isps);
+        });
     }
 }

@@ -128,10 +128,6 @@ pub fn subtitle(installed: bool, elevated: bool) -> String {
     i18n::launcher_subtitle(installed, elevated)
 }
 
-pub fn footer() -> &'static str {
-    i18n::t(Msg::MenuFooter)
-}
-
 pub fn item_label(item: MenuItem) -> String {
     match item {
         MenuItem::ToggleLang => i18n::launcher_language_label(i18n::get()),

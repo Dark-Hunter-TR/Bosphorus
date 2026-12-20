@@ -12,11 +12,11 @@ use ratatui::Frame;
 
 use crate::components::{Footer, Header, KeyValuePanel, LogExcerpt};
 use crate::i18n::{self, Msg};
+use crate::keymap;
 use crate::theme::DARK;
 
 const MIN_WIDTH: u16 = 64;
 const MIN_HEIGHT: u16 = 18;
-const DETAILS_KEY: &str = "d";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AboutLogs {
@@ -115,15 +115,11 @@ impl AboutScreen {
     }
 
     fn footer(&self, show_details: bool) -> Footer {
-        let details_label = if show_details {
-            i18n::t(Msg::FooterBack)
+        if show_details {
+            keymap::detail_footer()
         } else {
-            i18n::t(Msg::FooterDetails)
-        };
-        Footer::new([
-            (DETAILS_KEY, details_label),
-            (i18n::t(Msg::KeyQEsc), i18n::t(Msg::FooterClose)),
-        ])
+            keymap::root_footer([keymap::details_hint()])
+        }
     }
 
     pub fn detail_lines(&self) -> Vec<String> {
