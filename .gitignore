@@ -1,6 +1,8 @@
 # Build output
 /target
+/dist/
 **/*.rs.bk
+*.pdb
 
 # WinDivert 2.2.2 binaries — fetched from the official basil00/WinDivert release,
 # not vendored (see .cargo/config.toml -> WINDIVERT_PATH).
