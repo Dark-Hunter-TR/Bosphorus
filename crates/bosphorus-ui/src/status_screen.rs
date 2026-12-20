@@ -222,7 +222,7 @@ impl ServiceStatusScreen {
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
             let msg = Text::from(vec![
                 Line::from(Span::styled(
-                    "BOSPHORUS",
+                    i18n::t(Msg::BrandName),
                     Style::default()
                         .fg(DARK.accent)
                         .add_modifier(Modifier::BOLD),
@@ -257,7 +257,7 @@ impl ServiceStatusScreen {
         let state_label = self.service.label();
         let badge = Badge::new(i18n::uppercase(&state_label), self.service.tone());
         let header = Header {
-            title: "BOSPHORUS".to_string(),
+            title: i18n::t(Msg::BrandName).to_string(),
             subtitle: i18n::service_status_subtitle(version),
             badge: Some(badge),
         };
@@ -638,7 +638,7 @@ mod tests {
         assert_eq!(tr_map["Sürüm"], "v1.2.3 / çekirdek 1.2.1");
         assert_eq!(tr_map["Çalışma süresi"], "1 sa 1 dk");
         assert_eq!(tr_map["Yakalama arka ucu"], "hazır");
-        assert_eq!(tr_map["IPC durumu"], "hizmete bağlı");
+        assert_eq!(tr_map["Hizmetle iletişim"], "hizmete bağlı");
         assert_eq!(tr_map["Algılanan İSS etiketi"], "Example Telecom");
         assert_eq!(tr_map["Son profil kaydı"], "profile.json (12 sn önce)");
         assert_eq!(tr_map["Güncelleme"], "denetlenmedi");
@@ -696,7 +696,7 @@ mod tests {
             "Sürüm",
             "Çalışma süresi",
             "Yakalama arka ucu",
-            "IPC durumu",
+            "Hizmetle iletişim",
             "Algılanan İSS etiketi",
             "Son profil kaydı",
             "Hizmet günlüğü",
@@ -739,7 +739,7 @@ mod tests {
         assert_eq!(tr["Sürüm"], "hizmet çalışmıyor");
         assert_eq!(tr["Çalışma süresi"], "hizmet çalışmıyor");
         assert_eq!(tr["Yakalama arka ucu"], "hizmet çalışmıyor");
-        assert_eq!(tr["IPC durumu"], "ulaşılamıyor");
+        assert_eq!(tr["Hizmetle iletişim"], "ulaşılamıyor");
         assert_eq!(tr["Algılanan İSS etiketi"], "henüz profil meta verisi yok");
         let tr_text = with_test_lang(Lang::Tr, || render_to_text(&stopped, true));
         assert!(tr_text.contains("DURDURULDU"), "{tr_text}");
@@ -760,7 +760,7 @@ mod tests {
         let tr = row_map(&with_test_lang(Lang::Tr, || missing.rows()));
         assert_eq!(tr["Durum"], "Kurulu değil");
         assert_eq!(tr["Sürüm"], "hizmet kurulu değil");
-        assert_eq!(tr["IPC durumu"], "ulaşılamıyor");
+        assert_eq!(tr["Hizmetle iletişim"], "ulaşılamıyor");
         let tr_text = with_test_lang(Lang::Tr, || render_to_text(&missing, true));
         assert!(tr_text.contains("KURULU DEĞİL"), "{tr_text}");
     }

@@ -1291,7 +1291,7 @@ mod tests {
             report
                 .details
                 .iter()
-                .find(|(k, _)| k == "IPC denetimi")
+                .find(|(k, _)| k == "Hizmetle iletişim denetimi")
                 .map(|(_, v)| v.as_str()),
             Some("yönetici izni gerekli")
         );

@@ -514,21 +514,21 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, HelpMove) => "  Up/Down or j/k     move selection / scroll logs",
         (Tr, HelpMove) => "  Yukarı/Aşağı veya j/k  seçimi taşı / günlükleri kaydır",
         (En, HelpTab) => "  Tab / Shift-Tab    switch pane: ISPs -> Sites -> Logs",
-        (Tr, HelpTab) => "  Tab / Shift-Tab    bölme değiştir: İSS'ler -> Siteler -> Günlükler",
+        (Tr, HelpTab) => "  Tab / Shift-Tab    bölme değiştir: İSS'ler -> Alan adları -> Günlükler",
         (En, HelpEnter) => "  Enter              open ISP detail / focus next pane",
-        (Tr, HelpEnter) => "  Enter              İSS detayını aç / sonraki bölmeye geç",
+        (Tr, HelpEnter) => "  Enter              İSS ayrıntısını aç / sonraki bölmeye geç",
         (En, HelpEsc) => "  Esc                back to ISP list",
         (Tr, HelpEsc) => "  Esc                İSS listesine dön",
         (En, HelpPage) => "  PgUp/PgDn Home/End move by page / jump",
         (Tr, HelpPage) => "  PgUp/PgDn Home/End sayfa sayfa taşı / başa-sona git",
         (En, HelpMouse) => "  Mouse              click ISP or site row, wheel scrolls",
-        (Tr, HelpMouse) => "  Fare               İSS veya site satırına tıkla, tekerlekle kaydır",
+        (Tr, HelpMouse) => "  Fare               İSS veya alan adı satırına tıkla, tekerlekle kaydır",
         (En, HelpSectionActions) => "Actions",
         (Tr, HelpSectionActions) => "Eylemler",
         (En, HelpLogs) => "  a                  logs: selected site / all logs",
-        (Tr, HelpLogs) => "  a                  günlükler: seçili site / tüm günlükler",
+        (Tr, HelpLogs) => "  a                  günlükler: seçili alan adı / tüm günlükler",
         (En, HelpElevate) => "  E                  request elevation for service IPC",
-        (Tr, HelpElevate) => "  E                  hizmet IPC için yönetici izni iste",
+        (Tr, HelpElevate) => "  E                  hizmetle iletişim için yönetici izni iste",
         (En, HelpRefresh) => "  r                  rescan profile stores now",
         (Tr, HelpRefresh) => "  r                  profil depolarını şimdi yeniden tara",
         (En, HelpQuit) => "  q or Ctrl-C        quit",
@@ -536,7 +536,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, HelpSectionNotes) => "Viewer notes",
         (Tr, HelpSectionNotes) => "Görüntüleyici notları",
         (En, HelpNoteLabels) => "  Detected ISP labels are cached display metadata only.",
-        (Tr, HelpNoteLabels) => "  Tespit edilen İSS adları yalnızca önbelleğe alınmış görünen addır.",
+        (Tr, HelpNoteLabels) => "  Algılanan İSS adları yalnızca önbelleğe alınmış görünen addır.",
         (En, HelpNoteFallback) => "  Fallback labels come from the network fingerprint.",
         (Tr, HelpNoteFallback) => "  Varsayılan etiketler ağ parmak izinden gelir.",
         (En, HelpNoteOldProfiles) => "  Old profiles without provenance show 'unknown'.",
@@ -624,7 +624,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, ServiceRowCapture) => "Capture backend",
         (Tr, ServiceRowCapture) => "Yakalama arka ucu",
         (En, ServiceRowIpc) => "IPC status",
-        (Tr, ServiceRowIpc) => "IPC durumu",
+        (Tr, ServiceRowIpc) => "Hizmetle iletişim",
         (En, ServiceRowIsp) => "Detected ISP label",
         (Tr, ServiceRowIsp) => "Algılanan İSS etiketi",
         (En, ServiceRowLastWrite) => "Last learning write",
@@ -762,7 +762,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, ActionStepVerifyScm) => "Verify authoritative SCM state",
         (Tr, ActionStepVerifyScm) => "SCM durumunu doğrula",
         (En, ActionStepVerifyIpc) => "Check service IPC",
-        (Tr, ActionStepVerifyIpc) => "Hizmet IPC'sini denetle",
+        (Tr, ActionStepVerifyIpc) => "Hizmetle iletişimi denetle",
         (En, ActionStepHelper) => "Run elevated helper",
         (Tr, ActionStepHelper) => "Yönetici yardımcısını çalıştır",
         (En, ActionStepMigrateService) => "Migrate service to protected install location",
@@ -790,7 +790,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, ActionDetailScmState) => "SCM state",
         (Tr, ActionDetailScmState) => "SCM durumu",
         (En, ActionDetailIpcCheck) => "IPC check",
-        (Tr, ActionDetailIpcCheck) => "IPC denetimi",
+        (Tr, ActionDetailIpcCheck) => "Hizmetle iletişim denetimi",
         (En, ActionDetailHelperPid) => "Elevated helper PID",
         (Tr, ActionDetailHelperPid) => "Yönetici yardımcısı PID",
         (En, ActionDetailHelperReport) => "Helper report",
@@ -807,7 +807,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
             "Service IPC is readable and disagrees with the expected state."
         }
         (Tr, ActionNoteIpcMismatch) => {
-            "Hizmet IPC'si okunabiliyor ve beklenen durumla uyuşmuyor."
+            "Hizmetle iletişim okunabiliyor ve beklenen durumla uyuşmuyor."
         }
         (En, ActionNoteReportMissing) => {
             "Elevated helper did not return a report; SCM state was used instead."
@@ -867,9 +867,9 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, QuicBlockAll) => "QUIC: every HTTP/3 connection is refused, so everything falls back to TCP",
         (Tr, QuicBlockAll) => "QUIC: tüm HTTP/3 bağlantıları reddediliyor, her şey TCP'ye düşecek",
         (En, QuicBlockSelective) => "QUIC: HTTP/3 is refused only for sites a censor was caught interfering with",
-        (Tr, QuicBlockSelective) => "QUIC: HTTP/3 yalnızca sansürlendiği tespit edilen siteler için reddediliyor",
+        (Tr, QuicBlockSelective) => "QUIC: HTTP/3 yalnızca sansürlendiği algılanan alan adları için reddediliyor",
         (En, QuicOff) => "QUIC: left untouched (a blocked site may keep failing over HTTP/3)",
-        (Tr, QuicOff) => "QUIC: hiç dokunulmuyor (engelli bir site HTTP/3 üzerinden açılmamaya devam edebilir)",
+        (Tr, QuicOff) => "QUIC: hiç dokunulmuyor (engelli bir alan adı HTTP/3 üzerinden açılmamaya devam edebilir)",
         (En, NeedAdmin) => {
             "Administrator permission is required, but this non-interactive session cannot show a UAC prompt."
         }

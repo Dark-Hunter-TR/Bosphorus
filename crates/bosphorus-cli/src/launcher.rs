@@ -9,7 +9,7 @@
 //! Both actions self-elevate through UAC (`ShellExecuteW "runas"`) when the
 //! process is not already Administrator: "run once" re-spawns `--engine` in a
 //! new window, "install"/"uninstall" run through the verified elevated result
-//! channel and show the resulting ActionReport in a MessageBox.
+//! channel and show the resulting ActionReport in this terminal.
 //!
 //! Running `bosphorus` with no arguments *from a shell* is unchanged: print
 //! the CLI usage and exit 2.

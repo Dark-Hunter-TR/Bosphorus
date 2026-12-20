@@ -61,6 +61,7 @@ pub(crate) const WINDIVERT_VERSION: &str = "2.2.2";
 pub(crate) fn usage() {
     eprintln!("bosphorus {VERSION}\n");
     eprintln!("USAGE:");
+    eprintln!("    bosphorus [--plain]              interactive launcher (plain numbered menu with --plain)");
     eprintln!("    bosphorus --selftest");
     eprintln!("    bosphorus --selftest-m7          overlap/disorder feasibility (V-A/V-B/V-C)");
     eprintln!("    bosphorus --passthru [--secs N]");
