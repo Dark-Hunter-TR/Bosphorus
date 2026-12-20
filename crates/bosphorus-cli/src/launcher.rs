@@ -15,8 +15,17 @@
 //! the CLI usage and exit 2.
 
 use std::ffi::{c_void, OsString};
-use std::io::Write;
+use std::io::{self, IsTerminal, Write};
+use std::time::Duration;
 
+use bosphorus_ui::about_screen::{AboutInfo, AboutLogs, AboutScreen};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
@@ -488,12 +497,16 @@ fn run_inline(item: MenuItem) {
             println!("\n  {}", dir.display());
             pause();
         }
-        MenuItem::About => {
-            print_about();
-            pause();
-        }
+        MenuItem::About => show_about(),
         _ => {}
     }
+}
+
+fn user_data_dir() -> std::path::PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Bosphorus")
 }
 
 /// `%ProgramData%\Bosphorus` once the service is installed, else
@@ -502,15 +515,59 @@ fn current_data_dir() -> std::path::PathBuf {
     if crate::service::is_installed() {
         crate::service::data_dir()
     } else {
-        std::env::var_os("LOCALAPPDATA")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("Bosphorus")
+        user_data_dir()
     }
 }
 
-fn profiles_dir() -> std::path::PathBuf {
-    current_data_dir().join("profiles")
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AboutPaths {
+    data_dir: std::path::PathBuf,
+    profiles_dir: std::path::PathBuf,
+    logs: AboutLogs,
+}
+
+fn about_paths_from(
+    installed: bool,
+    service_data_dir: std::path::PathBuf,
+    service_logs_dir: std::path::PathBuf,
+    user_data_dir: std::path::PathBuf,
+) -> AboutPaths {
+    if installed {
+        AboutPaths {
+            profiles_dir: service_data_dir.join("profiles"),
+            data_dir: service_data_dir,
+            logs: AboutLogs::Path(service_logs_dir.display().to_string()),
+        }
+    } else {
+        AboutPaths {
+            profiles_dir: user_data_dir.join("profiles"),
+            data_dir: user_data_dir,
+            // Interactive runs write logs to the console/dashboard only.
+            logs: AboutLogs::Console,
+        }
+    }
+}
+
+fn about_paths(installed: bool) -> AboutPaths {
+    about_paths_from(
+        installed,
+        crate::service::data_dir(),
+        crate::service::logs_dir(),
+        user_data_dir(),
+    )
+}
+
+fn about_info(installed: bool) -> AboutInfo {
+    let paths = about_paths(installed);
+    AboutInfo {
+        app_version: crate::VERSION.to_string(),
+        core_version: crate::CORE_VERSION.to_string(),
+        windivert_version: crate::WINDIVERT_VERSION.to_string(),
+        service_name: crate::service::SERVICE_NAME.to_string(),
+        data_dir: paths.data_dir.display().to_string(),
+        profiles_dir: paths.profiles_dir.display().to_string(),
+        logs: paths.logs,
+    }
 }
 
 pub(crate) fn is_elevated() -> bool {
@@ -561,18 +618,77 @@ pub(crate) fn try_elevate_tui(args: &[String]) -> bool {
     h.0 as isize > 32
 }
 
-fn print_about() {
-    println!("\n  Bosphorus — self-learning DPI bypass");
-    println!(
-        "  version {}  ·  core {}  ·  WinDivert 2.2  ·  service: {}",
-        crate::VERSION,
-        crate::CORE_VERSION,
-        crate::service::SERVICE_NAME
-    );
-    println!("  TLS: all TCP ports  ·  QUIC: selective  ·  DNS: DoH poison guard");
-    println!("  IPv4 + IPv6  ·  data: {}", current_data_dir().display());
-    println!("  profiles: {}", profiles_dir().display());
-    println!("  logs:     {}", crate::service::logs_dir().display());
+struct AboutTermGuard;
+
+impl AboutTermGuard {
+    fn enter() -> anyhow::Result<Self> {
+        enable_raw_mode()?;
+        if let Err(e) = execute!(io::stdout(), EnterAlternateScreen) {
+            let _ = disable_raw_mode();
+            return Err(e.into());
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for AboutTermGuard {
+    fn drop(&mut self) {
+        let mut stdout = io::stdout();
+        let _ = execute!(stdout, LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+    }
+}
+
+fn render_about_interactive(screen: &AboutScreen, ascii: bool) -> anyhow::Result<()> {
+    let guard = AboutTermGuard::enter()?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+    let result = (|| -> anyhow::Result<()> {
+        loop {
+            terminal.draw(|frame| {
+                let area = frame.area();
+                screen.render(frame, area, ascii);
+            })?;
+            if event::poll(Duration::from_millis(100))? {
+                match event::read()? {
+                    Event::Key(key) if key.kind != KeyEventKind::Release => {
+                        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                        match key.code {
+                            KeyCode::Char('q')
+                            | KeyCode::Char('Q')
+                            | KeyCode::Esc
+                            | KeyCode::Enter => break,
+                            KeyCode::Char('c') if ctrl => break,
+                            _ => {}
+                        }
+                    }
+                    Event::Resize(_, _) => {}
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    })();
+    drop(guard);
+    result
+}
+
+fn show_about() {
+    let installed = crate::service::is_installed();
+    let screen = AboutScreen::new(about_info(installed));
+    let ascii = std::env::var_os("BOSPHORUS_ASCII").is_some();
+    if !io::stdout().is_terminal() {
+        for line in screen.plain_lines() {
+            println!("{line}");
+        }
+        return;
+    }
+    if render_about_interactive(&screen, ascii).is_err() {
+        for line in screen.plain_lines() {
+            println!("{line}");
+        }
+        pause();
+    }
 }
 
 fn item_label(item: MenuItem, lang: i18n::Lang) -> String {
@@ -606,7 +722,7 @@ fn item_hint(item: MenuItem, lang: i18n::Lang) -> &'static str {
             MenuItem::UninstallService => "Bosphorus hizmetini durdurur ve sistemden kaldırır.",
             MenuItem::ShowStatus => "Hizmet durumunu ve son öğrenilen profili gösterir.",
             MenuItem::CheckFilters => "Filtre dizgelerini WinDivert derleyicisiyle doğrular.",
-            MenuItem::ProfileInfo => "Bu ağda öğrenilmiş profili görüntüler veya sıfırlar.",
+            MenuItem::ProfileInfo => "İSS'leri, alan adı sonuçlarını ve günlükleri görüntüler.",
             MenuItem::OpenDataFolder => "Profil ve günlük klasörünü Explorer'da açar.",
             MenuItem::About => "Sürüm, bileşenler ve veri yolları hakkında bilgi.",
             MenuItem::ToggleLang => "Arayüz dilini değiştirir (EN / TR).",
@@ -840,6 +956,45 @@ mod tests {
         // quit is quit (status / check-filters / profile / about run inline, never here)
         assert_eq!(dispatch_choice(C::Quit, false), R::Exit);
         assert_eq!(dispatch_choice(C::Quit, true), R::Exit);
+    }
+
+    #[test]
+    fn about_paths_follow_the_current_mode() {
+        let service_data = std::path::PathBuf::from(r"C:\ProgramData\Bosphorus");
+        let service_logs = service_data.join("logs");
+        let user_data = std::path::PathBuf::from(r"C:\Users\me\AppData\Local\Bosphorus");
+        assert_eq!(
+            crate::service::logs_dir(),
+            crate::service::data_dir().join("logs")
+        );
+
+        let installed = about_paths_from(
+            true,
+            service_data.clone(),
+            service_logs.clone(),
+            user_data.clone(),
+        );
+        assert_eq!(installed.data_dir, service_data);
+        assert_eq!(installed.profiles_dir, service_data.join("profiles"));
+        assert_eq!(
+            installed.logs,
+            AboutLogs::Path(service_logs.display().to_string())
+        );
+
+        let interactive = about_paths_from(false, service_data, service_logs, user_data.clone());
+        assert_eq!(interactive.data_dir, user_data);
+        assert_eq!(interactive.profiles_dir, user_data.join("profiles"));
+        assert_eq!(interactive.logs, AboutLogs::Console);
+    }
+
+    #[test]
+    fn about_info_uses_shared_versions_and_service_name() {
+        let info = about_info(false);
+        assert_eq!(info.app_version, crate::VERSION);
+        assert_eq!(info.core_version, crate::CORE_VERSION);
+        assert_eq!(info.windivert_version, crate::WINDIVERT_VERSION);
+        assert_eq!(info.service_name, crate::service::SERVICE_NAME);
+        assert_eq!(info.logs, AboutLogs::Console);
     }
 
     #[test]

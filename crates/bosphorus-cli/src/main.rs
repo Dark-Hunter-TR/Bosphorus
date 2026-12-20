@@ -52,6 +52,10 @@ pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// carries new discovery behaviour.
 pub(crate) const CORE_VERSION: &str = bosphorus_core::VERSION;
 
+/// Bundled WinDivert version, matched against the shipped asset tree by a test
+/// in `main.rs` so the About screen cannot drift from the packaged binaries.
+pub(crate) const WINDIVERT_VERSION: &str = "2.2.2";
+
 pub(crate) fn usage() {
     eprintln!("bosphorus {VERSION}\n");
     eprintln!("USAGE:");
@@ -332,6 +336,26 @@ mod tests {
         let err = parse_secs(&args(&["--engine", "--secs"])).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("--secs"), "{msg}");
+    }
+
+    #[test]
+    fn windivert_version_matches_the_bundled_asset_files() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets");
+        let bundle = assets.join(format!("WinDivert-{}-A", crate::WINDIVERT_VERSION));
+        let version_file = std::fs::read_to_string(bundle.join("VERSION"))
+            .expect("bundled WinDivert VERSION file");
+        assert_eq!(version_file.trim(), crate::WINDIVERT_VERSION);
+        assert!(
+            assets
+                .join(format!("WinDivert-{}-A.zip", crate::WINDIVERT_VERSION))
+                .is_file(),
+            "bundled WinDivert zip must match WINDIVERT_VERSION"
+        );
+        assert!(bundle.join("x64").join("WinDivert.dll").is_file());
+        assert!(bundle.join("x64").join("WinDivert64.sys").is_file());
     }
 
     #[test]
