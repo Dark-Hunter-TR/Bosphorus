@@ -362,10 +362,11 @@ A Cargo workspace of five crates:
   Smart App Control, or a WDAC policy can block a driver they consider
   unsigned. The service installer checks that the driver loads before
   registering the service.
-- **A stable install path.** WinDivert registers its driver from the directory
-  containing `bosphorus.exe`; moving the executable later can break the
-  service. Keep it somewhere permanent or use
-  `service install --install-dir`.
+- **A protected install path.** `service install` copies `bosphorus.exe`,
+  `WinDivert.dll`, and `WinDivert64.sys` to `%ProgramFiles%\Bosphorus`
+  (an optional `--install-dir` must also be under Program Files) and verifies
+  the destination ACL. Moving or modifying that folder later can break the
+  service.
 - **Rust stable** targeting `x86_64-pc-windows-msvc` to build from source.
 
 ### Linux (experimental)
@@ -658,8 +659,23 @@ bosphorus service uninstall [--purge]   # --purge also deletes saved data
 bosphorus service run                   # SCM entry point only, not for interactive use
 ```
 
-- `--install-dir` copies the executable and the WinDivert files into a
-  stable folder and registers the service from that copy.
+- By default the installer copies `bosphorus.exe`, `WinDivert.dll`, and
+  `WinDivert64.sys` to `%ProgramFiles%\Bosphorus` and registers the service
+  from that protected copy. `--install-dir` is only accepted for another
+  protected directory under Program Files; symlinks, junctions, reparse
+  points, and writable ACLs are rejected.
+- If the `Bosphorus` service already exists, an elevated `service install`
+  stops it, resets the `WinDivert` driver registration so the driver is
+  recreated from the protected `WinDivert64.sys`, preserves the existing
+  service arguments and configuration, replaces the installed binaries, and
+  restarts the service. An existing service running from a user-writable path
+  is migrated to `%ProgramFiles%\Bosphorus` by the same path. On failure the
+  previous binaries and service configuration are restored and the previous
+  service is started again if it was running.
+- If another process is using WinDivert and prevents the driver registration
+  reset, the installer continues with a warning in the action report, and the
+  post-install driver path check flags any driver path outside the protected
+  install location.
 - The installer prints a short block of PowerShell commands that confirm the
   service and driver actually came up — worth running once, since a
   boot-time driver block is otherwise silent.
@@ -667,6 +683,26 @@ bosphorus service run                   # SCM entry point only, not for interact
   `--strategy`, with its own per-network profile store and log folder.
   Lifecycle events are also written to the Windows Application event log
   under the provider name `Bosphorus`.
+
+### Developer upgrade loop
+
+Keep the WinDivert files next to the build you want to install, then run the
+new binary from an elevated PowerShell:
+
+```powershell
+cargo build --profile release-dist
+.\target\release-dist\bosphorus.exe service install --lang en
+.\target\release-dist\bosphorus.exe service status
+```
+
+If the service already runs from `%ProgramFiles%\Bosphorus`, `service install`
+stops it, resets the driver registration, backs up and replaces the files in
+the protected directory, preserves the stored service arguments, and starts
+the new binary from the protected path. If startup fails, the previous files
+and service configuration are restored automatically. The bypass is offline
+from the initial stop until the restarted service reports `Running` (normally
+a few seconds on a local disk). Do not overwrite `%ProgramFiles%\Bosphorus`
+by hand while the service is running.
 
 ## Files, folders & logs
 

@@ -343,10 +343,11 @@ Cargo workspace'i beş crate'ten oluşur:
   Smart App Control veya WDAC politikası, imzasız kabul ettiği sürücüyü
   engelleyebilir. Hizmet yükleyicisi, kaydetmeden önce sürücünün
   yüklenebildiğini kontrol eder.
-- **Sabit bir kurulum yolu** kullanın. WinDivert sürücüsünü
-  `bosphorus.exe` dosyasının bulunduğu dizinden kaydeder; dosyayı sonradan
-  taşımak hizmeti bozabilir. Kalıcı bir dizin seçin veya
-  `service install --install-dir` kullanın.
+- **Korumalı bir kurulum yolu.** `service install`, `bosphorus.exe`,
+  `WinDivert.dll` ve `WinDivert64.sys` dosyalarını `%ProgramFiles%\Bosphorus`
+  altına kopyalar (isteğe bağlı `--install-dir` de Program Files altında
+  olmalıdır) ve hedef ACL'sini doğrular. Bu klasörü sonradan taşımak veya
+  değiştirmek hizmeti bozabilir.
 - Kaynaktan derlemek için `x86_64-pc-windows-msvc` hedefli **Rust stable**
   gerekir.
 
@@ -629,8 +630,24 @@ bosphorus service uninstall [--purge]   # --purge kaydedilmiş veriyi de siler
 bosphorus service run                   # yalnızca SCM giriş noktası, etkileşimli kullanım için değil
 ```
 
-- `--install-dir`, yürütülebilir dosyayı ve WinDivert dosyalarını sabit bir
-  klasöre kopyalar ve hizmeti o kopyadan kaydeder.
+- Kurulum programı varsayılan olarak `bosphorus.exe`, `WinDivert.dll` ve
+  `WinDivert64.sys` dosyalarını `%ProgramFiles%\Bosphorus` altına kopyalar ve
+  hizmeti bu korumalı kopyadan kaydeder. `--install-dir` yalnızca Program Files
+  altındaki başka bir korumalı dizin için kabul edilir; sembolik bağlantılar,
+  junction bağlantıları, yeniden ayrıştırma noktaları ve yazılabilir ACL'ler
+  reddedilir.
+- `Bosphorus` hizmeti zaten varsa, yönetici olarak çalıştırılan
+  `service install` hizmeti durdurur, `WinDivert` sürücü kaydını sıfırlar
+  (sürücü korumalı `WinDivert64.sys` dosyasından yeniden oluşturulur), mevcut
+  hizmet bağımsız değişkenlerini ve yapılandırmasını korur, kurulu ikilileri
+  değiştirir ve hizmeti yeniden başlatır. Kullanıcı tarafından yazılabilir bir
+  yoldan çalışan mevcut hizmet de aynı yolla `%ProgramFiles%\Bosphorus`
+  altına taşınır. Başarısızlıkta önceki ikililer ve hizmet yapılandırması geri
+  yüklenir; hizmet önceden çalışıyorsa eski hizmet yeniden başlatılır.
+- Başka bir süreç WinDivert kullanıyorsa ve sürücü kaydının sıfırlanmasını
+  engelliyorsa, kurulum işlem raporunda bir uyarıyla devam eder ve kurulum
+  sonrası sürücü yolu denetimi korumalı kurulum konumu dışındaki her sürücü
+  yolunu işaretler.
 - Kurulum programı, hizmetin ve sürücünün gerçekten geldiğini doğrulayan
   kısa bir PowerShell komut bloğu yazdırır — bir kez çalıştırmaya değer,
   çünkü boot zamanı bir sürücü engeli aksi hâlde sessizdir.
@@ -638,6 +655,26 @@ bosphorus service run                   # yalnızca SCM giriş noktası, etkile�
   ağ bazlı profil deposu ve günlük klasörüyle çalıştırır. Yaşam döngüsü
   olayları ayrıca Windows Application olay günlüğüne `Bosphorus` sağlayıcı
   adıyla yazılır.
+
+### Geliştirici yükseltme döngüsü
+
+Kurmak istediğiniz derlemenin yanında WinDivert dosyalarını bulundurun, ardından
+yeni ikiliyi yönetici olarak açılmış bir PowerShell'de çalıştırın:
+
+```powershell
+cargo build --profile release-dist
+.\target\release-dist\bosphorus.exe service install --lang tr
+.\target\release-dist\bosphorus.exe service status
+```
+
+Hizmet zaten `%ProgramFiles%\Bosphorus` altından çalışıyorsa, `service install`
+hizmeti durdurur, sürücü kaydını sıfırlar, korumalı dizindeki dosyaları
+yedekleyip değiştirir, kayıtlı hizmet bağımsız değişkenlerini korur ve yeni
+ikiliyi korumalı yoldan başlatır. Başlatma başarısız olursa önceki dosyalar ve
+hizmet yapılandırması otomatik olarak geri yüklenir. Atlatma, ilk durdurmadan
+yeniden başlatılan hizmet `Çalışıyor` bildirene kadar devre dışıdır (yerel
+diskte genellikle birkaç saniye). Hizmet çalışırken `%ProgramFiles%\Bosphorus`
+klasörünün üzerine elle yazmayın.
 
 ## Dosyalar, klasörler ve günlükler
 
