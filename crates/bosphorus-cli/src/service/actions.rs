@@ -1075,11 +1075,11 @@ mod tests {
             authority::IpcCheck::PermissionRequired,
         );
         assert_eq!(report.outcome, ActionOutcome::Failed);
-        assert_eq!(report.summary, "Yetkili SCM durumu: Çalışıyor");
+        assert_eq!(report.summary, "Doğrulanmış SCM durumu: Çalışıyor");
         assert!(report
             .notes
             .iter()
-            .any(|n| n == "Rapor ile yetkili SCM durumu uyuşmuyor."));
+            .any(|n| n == "Rapor ile doğrulanmış SCM durumu uyuşmuyor."));
         assert_eq!(
             report
                 .details

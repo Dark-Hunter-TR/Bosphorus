@@ -651,7 +651,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, ActionStepWaitState) => "Wait for service state",
         (Tr, ActionStepWaitState) => "Hizmet durumunu bekle",
         (En, ActionStepVerifyScm) => "Verify authoritative SCM state",
-        (Tr, ActionStepVerifyScm) => "Yetkili SCM durumunu doğrula",
+        (Tr, ActionStepVerifyScm) => "SCM durumunu doğrula",
         (En, ActionStepVerifyIpc) => "Check service IPC",
         (Tr, ActionStepVerifyIpc) => "Hizmet IPC'sini denetle",
         (En, ActionStepHelper) => "Run elevated helper",
@@ -667,7 +667,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, ActionDetailIpcCheck) => "IPC check",
         (Tr, ActionDetailIpcCheck) => "IPC denetimi",
         (En, ActionDetailHelperPid) => "Elevated helper PID",
-        (Tr, ActionDetailHelperPid) => "Yönetici yardımcı PID",
+        (Tr, ActionDetailHelperPid) => "Yönetici yardımcısı PID",
         (En, ActionDetailHelperReport) => "Helper report",
         (Tr, ActionDetailHelperReport) => "Yardımcı raporu",
         (En, ActionHelperReportReceived) => "received",
@@ -677,7 +677,7 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (En, ActionHelperReportRejected) => "rejected",
         (Tr, ActionHelperReportRejected) => "reddedildi",
         (En, ActionNoteScmMismatch) => "Report and authoritative SCM state disagree.",
-        (Tr, ActionNoteScmMismatch) => "Rapor ile yetkili SCM durumu uyuşmuyor.",
+        (Tr, ActionNoteScmMismatch) => "Rapor ile doğrulanmış SCM durumu uyuşmuyor.",
         (En, ActionNoteIpcMismatch) => {
             "Service IPC is readable and disagrees with the expected state."
         }
@@ -1325,7 +1325,7 @@ pub fn action_scm_pending(raw: &str) -> String {
     let raw = sanitize_line(raw);
     match get() {
         Lang::En => format!("transitioning ({raw})"),
-        Lang::Tr => format!("geçişte ({raw})"),
+        Lang::Tr => format!("geçiş durumunda ({raw})"),
     }
 }
 
@@ -1333,7 +1333,7 @@ pub fn action_scm_summary(state_label: &str) -> String {
     let state_label = sanitize_line(state_label);
     match get() {
         Lang::En => format!("Authoritative SCM state: {state_label}"),
-        Lang::Tr => format!("Yetkili SCM durumu: {state_label}"),
+        Lang::Tr => format!("Doğrulanmış SCM durumu: {state_label}"),
     }
 }
 
@@ -1348,7 +1348,7 @@ pub fn action_purged(path: &str) -> String {
 pub fn action_rejected_clients(count: u32) -> String {
     match get() {
         Lang::En => format!("Rejected {count} connection(s) from an unexpected process."),
-        Lang::Tr => format!("Beklenmeyen işlemden {count} bağlantı reddedildi."),
+        Lang::Tr => format!("Beklenmeyen süreçten {count} bağlantı reddedildi."),
     }
 }
 
@@ -1735,6 +1735,26 @@ mod tests {
         assert_eq!(
             with_test_lang(Lang::Tr, || service_uptime(3_661)),
             "1 sa 1 dk"
+        );
+        assert_eq!(
+            with_test_lang(Lang::Tr, || action_scm_summary("Çalışıyor")),
+            "Doğrulanmış SCM durumu: Çalışıyor"
+        );
+        assert_eq!(
+            with_test_lang(Lang::Tr, || action_scm_pending("StartPending")),
+            "geçiş durumunda (StartPending)"
+        );
+        assert_eq!(
+            with_test_lang(Lang::Tr, || action_rejected_clients(2)),
+            "Beklenmeyen süreçten 2 bağlantı reddedildi."
+        );
+        assert_eq!(
+            text(Lang::Tr, Msg::ActionStepVerifyScm),
+            "SCM durumunu doğrula"
+        );
+        assert_eq!(
+            text(Lang::Tr, Msg::ActionDetailHelperPid),
+            "Yönetici yardımcısı PID"
         );
     }
 
