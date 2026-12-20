@@ -833,19 +833,38 @@ fn render_report_screen(report: &ActionReport, ascii: bool) -> anyhow::Result<()
     result
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExecutionMode {
+    Local,
+    ElevateInteractive,
+    NeedAdmin,
+}
+
+fn choose_execution_mode(elevated: bool, stdin_tty: bool, stdout_tty: bool) -> ExecutionMode {
+    if elevated {
+        ExecutionMode::Local
+    } else if !stdin_tty || !stdout_tty {
+        ExecutionMode::NeedAdmin
+    } else {
+        ExecutionMode::ElevateInteractive
+    }
+}
+
 pub fn run_command(args: &[String]) -> anyhow::Result<()> {
     let action =
         action_from_args(args).ok_or_else(|| anyhow::anyhow!("unsupported service action"))?;
-    let report = if crate::launcher::is_elevated() {
-        run_local_action(action, args)
-    } else if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        // Scripts/non-TTY callers must not block on an interactive UAC prompt.
-        simple_failed(
+    let mode = choose_execution_mode(
+        crate::launcher::is_elevated(),
+        io::stdin().is_terminal(),
+        io::stdout().is_terminal(),
+    );
+    let report = match mode {
+        ExecutionMode::Local => run_local_action(action, args),
+        ExecutionMode::ElevateInteractive => run_elevated_action(action, args),
+        ExecutionMode::NeedAdmin => simple_failed(
             action,
             crate::i18n::t(crate::i18n::Msg::NeedAdmin).to_string(),
-        )
-    } else {
-        run_elevated_action(action, args)
+        ),
     };
     display_report(&report, args)?;
     report_result(&report)
@@ -865,6 +884,40 @@ mod tests {
             details: vec![("child detail".into(), "value".into())],
             notes: vec![],
         }
+    }
+
+    #[test]
+    fn elevated_non_interactive_runs_in_process_but_non_elevated_non_tty_needs_admin() {
+        assert_eq!(
+            choose_execution_mode(true, false, false),
+            ExecutionMode::Local
+        );
+        assert_eq!(
+            choose_execution_mode(true, true, true),
+            ExecutionMode::Local
+        );
+        assert_eq!(
+            choose_execution_mode(false, false, false),
+            ExecutionMode::NeedAdmin
+        );
+        assert_eq!(
+            choose_execution_mode(false, false, true),
+            ExecutionMode::NeedAdmin
+        );
+        assert_eq!(
+            choose_execution_mode(false, true, true),
+            ExecutionMode::ElevateInteractive
+        );
+    }
+
+    #[test]
+    fn exit_code_mapping_is_unchanged_for_action_outcomes() {
+        let mut report = sample_report(ServiceAction::Start, ActionOutcome::Success);
+        assert!(report_result(&report).is_ok());
+        report.outcome = ActionOutcome::Warning;
+        assert!(report_result(&report).is_ok());
+        report.outcome = ActionOutcome::Failed;
+        assert!(report_result(&report).is_err());
     }
 
     #[test]
