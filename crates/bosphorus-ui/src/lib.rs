@@ -3,6 +3,7 @@
 //! The Windows CLI/service and the Linux runtime both depend on this crate so
 //! the user-facing behavior stays identical across platforms.
 
+pub mod action_report;
 pub mod components;
 pub mod event_ring;
 pub mod i18n;

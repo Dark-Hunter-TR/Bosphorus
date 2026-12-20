@@ -230,6 +230,12 @@ pub enum Msg {
     ServiceLogUnavailableBody,
     ServiceFooterQuit,
     ServiceFooterRefresh,
+    ActionReportTitle,
+    ActionDetailsTitle,
+    ActionNotesTitle,
+    ActionOutcomeSuccess,
+    ActionOutcomeWarning,
+    ActionOutcomeFailed,
 }
 
 pub fn text(lang: Lang, msg: Msg) -> &'static str {
@@ -538,6 +544,18 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, ServiceFooterQuit) => "çık",
         (En, ServiceFooterRefresh) => "refresh",
         (Tr, ServiceFooterRefresh) => "yenile",
+        (En, ActionReportTitle) => "Action report",
+        (Tr, ActionReportTitle) => "İşlem raporu",
+        (En, ActionDetailsTitle) => "Details",
+        (Tr, ActionDetailsTitle) => "Ayrıntılar",
+        (En, ActionNotesTitle) => "Notes",
+        (Tr, ActionNotesTitle) => "Notlar",
+        (En, ActionOutcomeSuccess) => "Success",
+        (Tr, ActionOutcomeSuccess) => "Başarılı",
+        (En, ActionOutcomeWarning) => "Warning",
+        (Tr, ActionOutcomeWarning) => "Uyarı",
+        (En, ActionOutcomeFailed) => "Failed",
+        (Tr, ActionOutcomeFailed) => "Başarısız",
     }
 }
 
@@ -1138,6 +1156,17 @@ pub fn service_status_terminal_too_small_detail(width: u16, height: u16) -> Stri
     }
 }
 
+pub fn action_terminal_too_small_detail(width: u16, height: u16) -> String {
+    match get() {
+        Lang::En => {
+            format!("Current {width}x{height}; minimum 60x12. Resize or press q to quit.")
+        }
+        Lang::Tr => {
+            format!("Geçerli {width}x{height}; en az 60x12 gerekir. Yeniden boyutlandırın veya q ile çıkın.")
+        }
+    }
+}
+
 pub fn age_label(unix: u64, now: u64) -> String {
     if unix == 0 {
         return match get() {
@@ -1334,6 +1363,12 @@ mod tests {
             Msg::ServiceLogUnavailableBody,
             Msg::ServiceFooterQuit,
             Msg::ServiceFooterRefresh,
+            Msg::ActionReportTitle,
+            Msg::ActionDetailsTitle,
+            Msg::ActionNotesTitle,
+            Msg::ActionOutcomeSuccess,
+            Msg::ActionOutcomeWarning,
+            Msg::ActionOutcomeFailed,
         ];
         for msg in all {
             assert!(!text(Lang::En, msg).is_empty(), "{msg:?} En empty");
