@@ -150,13 +150,23 @@ impl KeyValuePanel {
             ));
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        let label_w = self
+            .rows
+            .iter()
+            .map(|(label, _)| sanitize_line(label).chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(12)
+            + 2;
         let lines: Vec<Line> = self
             .rows
             .iter()
             .map(|(label, value)| {
+                let label = sanitize_line(label);
+                let pad = label_w.saturating_sub(label.chars().count());
                 Line::from(vec![
                     Span::styled(
-                        format!("{:<16}", sanitize_line(label)),
+                        format!("{label}{}", " ".repeat(pad)),
                         Style::default().fg(theme.muted),
                     ),
                     Span::styled(sanitize_line(value), Style::default().fg(theme.text)),

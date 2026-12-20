@@ -11,6 +11,7 @@ pub mod isp_lookup;
 pub mod paths;
 pub mod profiles;
 pub mod snapshot;
+pub mod status_screen;
 pub mod theme;
 pub mod tui;
 pub mod util;

@@ -184,6 +184,32 @@ pub enum Msg {
     StatusActive,
     StatusProbation,
     SourceEncryptedDns,
+    ServiceStateRunning,
+    ServiceStateStopped,
+    ServiceStateStartPending,
+    ServiceStateStopPending,
+    ServiceStateContinuePending,
+    ServiceStatePausePending,
+    ServiceStatePaused,
+    ServiceStateNotInstalled,
+    ServicePanelTitle,
+    ServiceRowState,
+    ServiceRowLastWrite,
+    ServiceRowLog,
+    ServiceLastWriteNone,
+    ServiceLogMissing,
+    ServiceLogNeedsAdmin,
+    ServiceLogUnavailable,
+    ServiceLogTitle,
+    ServiceLogEmptyLine,
+    ServiceLogElevationTitle,
+    ServiceLogElevationBody1,
+    ServiceLogElevationBody2,
+    ServiceLogEventLogHint,
+    ServiceLogUnavailableTitle,
+    ServiceLogUnavailableBody,
+    ServiceFooterQuit,
+    ServiceFooterRefresh,
 }
 
 pub fn text(lang: Lang, msg: Msg) -> &'static str {
@@ -392,6 +418,66 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, StatusProbation) => "deneme süresinde",
         (En, SourceEncryptedDns) => "encrypted DNS lookup",
         (Tr, SourceEncryptedDns) => "şifreli DNS araması",
+        (En, ServiceStateRunning) => "Running",
+        (Tr, ServiceStateRunning) => "Çalışıyor",
+        (En, ServiceStateStopped) => "Stopped",
+        (Tr, ServiceStateStopped) => "Durduruldu",
+        (En, ServiceStateStartPending) => "Start pending",
+        (Tr, ServiceStateStartPending) => "Başlatılıyor",
+        (En, ServiceStateStopPending) => "Stop pending",
+        (Tr, ServiceStateStopPending) => "Durduruluyor",
+        (En, ServiceStateContinuePending) => "Continue pending",
+        (Tr, ServiceStateContinuePending) => "Devam ediyor",
+        (En, ServiceStatePausePending) => "Pause pending",
+        (Tr, ServiceStatePausePending) => "Duraklatılıyor",
+        (En, ServiceStatePaused) => "Paused",
+        (Tr, ServiceStatePaused) => "Duraklatıldı",
+        (En, ServiceStateNotInstalled) => "Not installed",
+        (Tr, ServiceStateNotInstalled) => "Kurulu değil",
+        (En, ServicePanelTitle) => "Service",
+        (Tr, ServicePanelTitle) => "Hizmet",
+        (En, ServiceRowState) => "State",
+        (Tr, ServiceRowState) => "Durum",
+        (En, ServiceRowLastWrite) => "Last learning write",
+        (Tr, ServiceRowLastWrite) => "Son öğrenme yazımı",
+        (En, ServiceRowLog) => "Service log",
+        (Tr, ServiceRowLog) => "Servis günlüğü",
+        (En, ServiceLastWriteNone) => "none yet",
+        (Tr, ServiceLastWriteNone) => "henüz yok",
+        (En, ServiceLogMissing) => "no log files yet",
+        (Tr, ServiceLogMissing) => "henüz günlük dosyası yok",
+        (En, ServiceLogNeedsAdmin) => "administrator permission required",
+        (Tr, ServiceLogNeedsAdmin) => "yönetici izni gerekli",
+        (En, ServiceLogUnavailable) => "unavailable",
+        (Tr, ServiceLogUnavailable) => "kullanılamıyor",
+        (En, ServiceLogTitle) => "Service logs",
+        (Tr, ServiceLogTitle) => "Servis günlüğü",
+        (En, ServiceLogEmptyLine) => "No service log files yet.",
+        (Tr, ServiceLogEmptyLine) => "Henüz servis günlük dosyası yok.",
+        (En, ServiceLogElevationTitle) => "Service logs: administrator permission required",
+        (Tr, ServiceLogElevationTitle) => "Servis günlüğü: yönetici izni gerekli",
+        (En, ServiceLogElevationBody1) => {
+            "Service log files are readable only with Administrator permission."
+        }
+        (Tr, ServiceLogElevationBody1) => {
+            "Servis günlük dosyaları yalnızca yönetici izniyle okunabilir."
+        }
+        (En, ServiceLogElevationBody2) => {
+            "Restart this command with administrator permission to view recent logs."
+        }
+        (Tr, ServiceLogElevationBody2) => {
+            "Son günlükleri görmek için bu komutu yönetici izniyle yeniden başlatın."
+        }
+        (En, ServiceLogEventLogHint) => "Event Log: Get-WinEvent -ProviderName Bosphorus",
+        (Tr, ServiceLogEventLogHint) => "Olay Günlüğü: Get-WinEvent -ProviderName Bosphorus",
+        (En, ServiceLogUnavailableTitle) => "Service log unavailable",
+        (Tr, ServiceLogUnavailableTitle) => "Servis günlüğü kullanılamıyor",
+        (En, ServiceLogUnavailableBody) => "Service log files could not be read.",
+        (Tr, ServiceLogUnavailableBody) => "Servis günlük dosyaları okunamadı.",
+        (En, ServiceFooterQuit) => "quit",
+        (Tr, ServiceFooterQuit) => "çık",
+        (En, ServiceFooterRefresh) => "refresh",
+        (Tr, ServiceFooterRefresh) => "yenile",
     }
 }
 
@@ -887,6 +973,46 @@ pub fn plain_site_line(
     }
 }
 
+pub fn service_status_subtitle(version: &str) -> String {
+    let version = sanitize_line(version);
+    match get() {
+        Lang::En => format!("Service status - v{version}"),
+        Lang::Tr => format!("Hizmet durumu - v{version}"),
+    }
+}
+
+pub fn service_last_write_value(name: &str, secs: u64) -> String {
+    let name = sanitize_line(name);
+    match get() {
+        Lang::En => format!("{name} ({secs}s ago)"),
+        Lang::Tr => format!("{name} ({secs} sn önce)"),
+    }
+}
+
+pub fn service_log_title(file: &str) -> String {
+    let file = sanitize_line(file);
+    match get() {
+        Lang::En => format!("Service logs - {file}"),
+        Lang::Tr => format!("Servis günlüğü - {file}"),
+    }
+}
+
+pub fn service_log_summary(file: &str, lines: usize) -> String {
+    let file = sanitize_line(file);
+    match get() {
+        Lang::En => format!("{file} ({lines} line(s))"),
+        Lang::Tr => format!("{file} ({lines} satır)"),
+    }
+}
+
+pub fn service_log_detail(detail: &str) -> String {
+    let detail = sanitize_line(detail);
+    match get() {
+        Lang::En => format!("Detail: {detail}"),
+        Lang::Tr => format!("Ayrıntı: {detail}"),
+    }
+}
+
 pub fn age_label(unix: u64, now: u64) -> String {
     if unix == 0 {
         return match get() {
@@ -1037,6 +1163,32 @@ mod tests {
             Msg::StatusActive,
             Msg::StatusProbation,
             Msg::SourceEncryptedDns,
+            Msg::ServiceStateRunning,
+            Msg::ServiceStateStopped,
+            Msg::ServiceStateStartPending,
+            Msg::ServiceStateStopPending,
+            Msg::ServiceStateContinuePending,
+            Msg::ServiceStatePausePending,
+            Msg::ServiceStatePaused,
+            Msg::ServiceStateNotInstalled,
+            Msg::ServicePanelTitle,
+            Msg::ServiceRowState,
+            Msg::ServiceRowLastWrite,
+            Msg::ServiceRowLog,
+            Msg::ServiceLastWriteNone,
+            Msg::ServiceLogMissing,
+            Msg::ServiceLogNeedsAdmin,
+            Msg::ServiceLogUnavailable,
+            Msg::ServiceLogTitle,
+            Msg::ServiceLogEmptyLine,
+            Msg::ServiceLogElevationTitle,
+            Msg::ServiceLogElevationBody1,
+            Msg::ServiceLogElevationBody2,
+            Msg::ServiceLogEventLogHint,
+            Msg::ServiceLogUnavailableTitle,
+            Msg::ServiceLogUnavailableBody,
+            Msg::ServiceFooterQuit,
+            Msg::ServiceFooterRefresh,
         ];
         for msg in all {
             assert!(!text(Lang::En, msg).is_empty(), "{msg:?} En empty");

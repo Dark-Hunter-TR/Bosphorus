@@ -49,7 +49,7 @@ pub fn dispatch(args: &[String]) -> anyhow::Result<()> {
         Some("install") => install::run(args),
         Some("uninstall") => uninstall::run(args),
         Some("run") => runner::run(),
-        Some("status") => status::run(),
+        Some("status") => status::run(args),
         other => {
             eprintln!("{}", crate::i18n::t(crate::i18n::Msg::SvcUsage));
             if other.is_some() {

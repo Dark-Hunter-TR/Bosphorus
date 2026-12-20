@@ -473,7 +473,7 @@ fn tui_menu(installed: bool, elevated: bool) -> LauncherChoice {
 fn run_inline(item: MenuItem) {
     match item {
         MenuItem::ShowStatus => {
-            let _ = crate::service::status::run();
+            let _ = crate::service::status::run(&[]);
             pause();
         }
         MenuItem::CheckFilters => {

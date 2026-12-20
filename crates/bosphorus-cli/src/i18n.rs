@@ -459,24 +459,26 @@ pub fn launcher_install_failed(err: &str) -> String {
     }
 }
 
+// `CURRENT` is one process-global atomic. cargo test runs tests on
+// multiple threads by default, so any two tests that both `set()` it and
+// then assert on `t()`/`get()` race — one thread's `set(Tr)` can land
+// between another thread's `set(En)` and its assertion, failing a test
+// whose own code never changed. Every test that touches the language state
+// takes this lock first so they run one at a time; a poisoned lock (an
+// earlier such test panicked mid-switch) still yields the guard, since the
+// only shared state at risk is the language state itself, always reset before
+// the guard drops.
+#[cfg(test)]
+static LANG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn lock_lang() -> std::sync::MutexGuard<'static, ()> {
+    LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    // `CURRENT` is one process-global atomic. cargo test runs tests on
-    // multiple threads by default, so any two tests that both `set()` it and
-    // then assert on `t()`/`get()` race — one thread's `set(Tr)` can land
-    // between another thread's `set(En)` and its assertion, failing a test
-    // whose own code never changed. Every test below that touches `CURRENT`
-    // takes this lock first so they run one at a time; a poisoned lock (an
-    // earlier such test panicked mid-switch) still yields the guard, since
-    // the only shared state at risk is `CURRENT` itself, always reset before
-    // the guard drops.
-    static LANG_TEST_LOCK: Mutex<()> = Mutex::new(());
-    fn lock_lang() -> std::sync::MutexGuard<'static, ()> {
-        LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
 
     #[test]
     fn parse_accepts_both_and_rejects_junk() {
