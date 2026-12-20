@@ -616,6 +616,15 @@ when your Windows UI language is Turkish. Override either way with
 `--lang en|tr` or the `BOSPHORUS_LANG` environment variable. Developer log
 output and the diagnostic subcommands always stay in English.
 
+**Output compatibility.** Human-readable console text may change between
+versions; scripts should rely only on exit codes, the `--version` line, and
+the raw service-state token (`Running`, etc.) on the service status line.
+
+**Windows PowerShell 5 encoding.** When piping Bosphorus output through
+Windows PowerShell 5, set `[Console]::OutputEncoding` to UTF-8 first (for
+example `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()`)
+so Turkish characters are not decoded with the legacy console code page.
+
 **Log verbosity.** Set the `RUST_LOG` environment variable, e.g.
 `RUST_LOG=bosphorus::discovery=info,bosphorus::strategy=info`.
 `bosphorus::mem=debug` turns on a periodic memory-footprint digest.

@@ -584,6 +584,16 @@ Türkçeyse Türkçe. Her iki durumda da `--lang en|tr` ya da `BOSPHORUS_LANG`
 ortam değişkeni ile geçersiz kılın. Geliştirici günlük çıktısı ve tanılama
 alt komutları her zaman İngilizce kalır.
 
+**Çıktı uyumluluğu.** İnsan tarafından okunan konsol metinleri sürümler
+arasında değişebilir; betikler yalnızca çıkış kodlarına, `--version` satırına
+ve hizmet durumu satırındaki ham hizmet durumu belirtecine (`Running` vb.)
+güvenmelidir.
+
+**Windows PowerShell 5 kodlaması.** Bosphorus çıktısını Windows PowerShell 5
+üzerinden boru hattına aktarırken Türkçe karakterlerin eski konsol kod
+sayfasıyla çözülmemesi için önce `[Console]::OutputEncoding` değerini UTF-8
+yapın (örneğin `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()`).
+
 **Günlük ayrıntısı.** `RUST_LOG` ortam değişkenini ayarlayın, örn.
 `RUST_LOG=bosphorus::discovery=info,bosphorus::strategy=info`.
 `bosphorus::mem=debug`, periyodik bir bellek-ayak-izi özetini açar.
