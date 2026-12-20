@@ -2,14 +2,18 @@
 //!    [--profile-dir <p>] [--install-dir <p>] [--start auto|demand] [--force]`
 
 use std::ffi::{CString, OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bosphorus_core::config::QuicPolicy;
+use bosphorus_ui::action_report::{ActionOutcome, ActionReport};
+use bosphorus_ui::components::{Step, StepStatus};
+use bosphorus_ui::i18n::{self as ui_i18n, Msg as UiMsg};
 
 use windows_service::service::{
-    ServiceAccess, ServiceAction, ServiceActionType, ServiceErrorControl, ServiceFailureActions,
-    ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceType,
+    ServiceAccess, ServiceAction, ServiceActionType, ServiceConfig, ServiceErrorControl,
+    ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState,
+    ServiceType,
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
@@ -48,16 +52,19 @@ pub fn parse_args(args: &[String]) -> anyhow::Result<Opts> {
     Ok(opts)
 }
 
-pub fn execute(opts: &Opts) -> bosphorus_ui::action_report::ActionReport {
-    use bosphorus_ui::action_report::{ActionOutcome, ActionReport};
-    use bosphorus_ui::components::{Step, StepStatus};
-    use bosphorus_ui::i18n::{self as ui_i18n, Msg as UiMsg};
+struct ExistingService {
+    config: ServiceConfig,
+    old_path: PathBuf,
+    old_args: Vec<OsString>,
+    was_running: bool,
+}
 
+pub fn execute(opts: &Opts) -> ActionReport {
     crate::i18n::set(opts.lang);
     let title = ui_i18n::t(UiMsg::ActionInstallTitle).to_string();
     let mut steps: Vec<Step> = Vec::new();
     let mut notes: Vec<String> = vec![ui_i18n::t(UiMsg::ActionDiscoveryWarning).to_string()];
-    let details: Vec<(String, String)> = Vec::new();
+    let mut details: Vec<(String, String)> = Vec::new();
     let fail = |steps: Vec<Step>,
                 notes: Vec<String>,
                 details: Vec<(String, String)>,
@@ -80,16 +87,178 @@ pub fn execute(opts: &Opts) -> bosphorus_ui::action_report::ActionReport {
             return fail(steps, notes, details, e);
         }
     }
-    let exe = match resolve_exe(opts) {
-        Ok(exe) => {
-            if let Err(e) = preflight_windivert(
-                exe.parent().unwrap_or_else(|| std::path::Path::new(".")),
-                opts.force,
-            ) {
+    let current = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(e) => {
+            let err = anyhow::Error::from(e);
+            mark_last(&mut steps, StepStatus::Failed, Some(err.to_string()));
+            return fail(steps, notes, details, err);
+        }
+    };
+    if let Err(e) = super::install_path::ensure_regular_file(&current) {
+        mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+        return fail(steps, notes, details, e);
+    }
+    let src_dir = current
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    if let Err(e) = ensure_windivert_collateral_present(&src_dir) {
+        mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+        return fail(steps, notes, details, e);
+    }
+    let dest_dir = match resolve_install_dir(opts) {
+        Ok(dir) => dir,
+        Err(e) => {
+            mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+            return fail(steps, notes, details, e);
+        }
+    };
+    let existing = match inspect_existing_service() {
+        Ok(existing) => existing,
+        Err(e) => {
+            mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+            return fail(steps, notes, details, e);
+        }
+    };
+    mark_last(
+        &mut steps,
+        StepStatus::Ok,
+        Some(dest_dir.display().to_string()),
+    );
+
+    if let Some(mut existing) = existing {
+        steps.push(Step::new(
+            ui_i18n::t(UiMsg::ActionStepStopService),
+            StepStatus::Running,
+        ));
+        let svc = match open_existing_for_update() {
+            Ok(svc) => svc,
+            Err(e) => {
                 mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
                 return fail(steps, notes, details, e);
             }
-            mark_last(&mut steps, StepStatus::Ok, Some(exe.display().to_string()));
+        };
+        let current_state = match svc.query_status() {
+            Ok(status) => status.current_state,
+            Err(e) => {
+                let mapped = super::map_scm_err(e);
+                mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
+                return fail(steps, notes, details, mapped);
+            }
+        };
+        let was_already_stopped = current_state == ServiceState::Stopped;
+        existing.was_running = !was_already_stopped;
+        if !was_already_stopped {
+            if current_state != ServiceState::StopPending {
+                if let Err(e) = svc.stop() {
+                    let mapped = super::map_scm_err(e);
+                    mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
+                    return fail(steps, notes, details, mapped);
+                }
+            }
+            mark_last(&mut steps, StepStatus::Ok, None);
+            if let Err(e) = wait_for_state(
+                &mut steps,
+                super::authority::ScmTarget::Stopped,
+                Duration::from_secs(15),
+            ) {
+                return fail(steps, notes, details, e);
+            }
+        } else {
+            mark_last(
+                &mut steps,
+                StepStatus::Skipped,
+                Some(ui_i18n::t(UiMsg::ActionAlreadyStopped).to_string()),
+            );
+        }
+
+        steps.push(Step::new(
+            ui_i18n::t(UiMsg::ActionStepPrepareFiles),
+            StepStatus::Running,
+        ));
+        let dest_exe = match prepare_and_copy_files(opts, &current, &src_dir, &dest_dir) {
+            Ok(exe) => {
+                mark_last(
+                    &mut steps,
+                    StepStatus::Ok,
+                    Some(dest_dir.display().to_string()),
+                );
+                exe
+            }
+            Err(e) => {
+                mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
+                rollback_existing(&svc, &existing);
+                return fail(steps, notes, details, e);
+            }
+        };
+
+        steps.push(Step::new(
+            ui_i18n::t(UiMsg::ActionStepMigrateService),
+            StepStatus::Running,
+        ));
+        let info = service_info_from_existing(
+            &existing.config,
+            dest_exe.clone(),
+            existing.old_args.clone(),
+        );
+        if let Err(e) = svc.change_config(&info) {
+            let mapped = super::map_scm_err(e);
+            mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
+            rollback_existing(&svc, &existing);
+            return fail(steps, notes, details, mapped);
+        }
+        mark_last(&mut steps, StepStatus::Ok, None);
+
+        steps.push(Step::new(
+            ui_i18n::t(UiMsg::ActionStepStartService),
+            StepStatus::Running,
+        ));
+        if let Err(e) = svc.start::<&OsStr>(&[]) {
+            let mapped = super::map_scm_err(e);
+            mark_last(&mut steps, StepStatus::Failed, Some(mapped.to_string()));
+            rollback_existing(&svc, &existing);
+            return fail(steps, notes, details, mapped);
+        }
+        mark_last(&mut steps, StepStatus::Ok, None);
+        if let Err(e) = wait_for_state(
+            &mut steps,
+            super::authority::ScmTarget::Running,
+            Duration::from_secs(15),
+        ) {
+            rollback_existing(&svc, &existing);
+            return fail(steps, notes, details, e);
+        }
+
+        details.push((
+            ui_i18n::t(UiMsg::ActionDetailInstallPath).to_string(),
+            dest_exe.display().to_string(),
+        ));
+        if !super::install_path::paths_equal(&existing.old_path, &dest_exe) {
+            notes.push(ui_i18n::t(UiMsg::ActionNoteMigrated).to_string());
+        }
+        notes.push(ui_i18n::action_install_verification());
+        return ActionReport {
+            action: title,
+            outcome: ActionOutcome::Success,
+            summary: ui_i18n::t(UiMsg::ActionInstallSuccess).to_string(),
+            steps,
+            details,
+            notes,
+        };
+    }
+
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepPrepareFiles),
+        StepStatus::Running,
+    ));
+    let dest_exe = match prepare_and_copy_files(opts, &current, &src_dir, &dest_dir) {
+        Ok(exe) => {
+            mark_last(
+                &mut steps,
+                StepStatus::Ok,
+                Some(dest_dir.display().to_string()),
+            );
             exe
         }
         Err(e) => {
@@ -99,35 +268,9 @@ pub fn execute(opts: &Opts) -> bosphorus_ui::action_report::ActionReport {
     };
 
     steps.push(Step::new(
-        ui_i18n::t(UiMsg::ActionStepPrepareFiles),
-        StepStatus::Running,
-    ));
-    let prep: anyhow::Result<()> = (|| {
-        let data_dir = super::data_dir();
-        let profile_dir = opts.profile_dir.clone().unwrap_or_else(super::profiles_dir);
-        std::fs::create_dir_all(&data_dir)?;
-        std::fs::create_dir_all(&profile_dir)?;
-        std::fs::create_dir_all(super::logs_dir())?;
-        // G14/B5: when using the default %ProgramData% tree, restrict ACLs so
-        // local non-admin users cannot read/tamper with sensitive profile/log data.
-        // Custom --profile-dir paths are left as-is to avoid damaging caller-chosen ACLs.
-        super::security::try_harden_default_service_dir(&super::data_dir())?;
-        super::security::try_harden_default_service_dir(&super::profiles_dir())?;
-        super::security::try_harden_default_service_dir(&super::logs_dir())?;
-        super::security::try_harden_default_service_dir(&profile_dir)?;
-        Ok(())
-    })();
-    if let Err(e) = prep {
-        mark_last(&mut steps, StepStatus::Failed, Some(e.to_string()));
-        return fail(steps, notes, details, e);
-    }
-    mark_last(&mut steps, StepStatus::Ok, None);
-
-    steps.push(Step::new(
         ui_i18n::t(UiMsg::ActionStepRegisterService),
         StepStatus::Running,
     ));
-    let launch_arguments = build_launch_arguments(opts);
     let info = ServiceInfo {
         name: OsString::from(super::SERVICE_NAME),
         display_name: OsString::from(super::SERVICE_DISPLAY),
@@ -138,8 +281,8 @@ pub fn execute(opts: &Opts) -> bosphorus_ui::action_report::ActionReport {
             ServiceStartType::AutoStart
         },
         error_control: ServiceErrorControl::Normal,
-        executable_path: exe,
-        launch_arguments,
+        executable_path: dest_exe.clone(),
+        launch_arguments: build_launch_arguments(opts),
         dependencies: vec![],
         account_name: None, // LocalSystem
         account_password: None,
@@ -160,30 +303,7 @@ pub fn execute(opts: &Opts) -> bosphorus_ui::action_report::ActionReport {
             )
             .map_err(super::map_scm_err)?;
         let _ = svc.set_description(super::SERVICE_DISPLAY);
-        // Plain AutoStart, not delayed: Windows holds a delayed-auto-start
-        // service back ~1-2 minutes after boot to avoid competing with more
-        // critical services, but a DPI bypass should be intercepting before the
-        // user's other apps start making blocked connections, not after.
-        let _ = svc.update_failure_actions(ServiceFailureActions {
-            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(86_400)),
-            reboot_msg: None,
-            command: None,
-            actions: Some(vec![
-                ServiceAction {
-                    action_type: ServiceActionType::Restart,
-                    delay: Duration::from_secs(5),
-                },
-                ServiceAction {
-                    action_type: ServiceActionType::Restart,
-                    delay: Duration::from_secs(30),
-                },
-                ServiceAction {
-                    action_type: ServiceActionType::None,
-                    delay: Duration::ZERO,
-                },
-            ]),
-        });
-        let _ = svc.set_failure_actions_on_non_crash_failures(true);
+        apply_default_failure_actions(&svc);
         Ok(svc)
     })();
     let svc = match svc_result {
@@ -215,55 +335,221 @@ pub fn execute(opts: &Opts) -> bosphorus_ui::action_report::ActionReport {
         return fail(steps, notes, details, anyhow::anyhow!(summary));
     }
     mark_last(&mut steps, StepStatus::Ok, None);
-
-    steps.push(Step::new(
-        ui_i18n::t(UiMsg::ActionStepWaitState),
-        StepStatus::Running,
-    ));
-    let poll = super::authority::poll_scm_state(
+    if let Err(e) = wait_for_state(
+        &mut steps,
         super::authority::ScmTarget::Running,
         Duration::from_secs(15),
-    );
-    if poll.matched {
-        let state_text = poll
-            .state
-            .as_ref()
-            .map(|s| s.label())
-            .unwrap_or_else(|e| e.clone());
-        mark_last(&mut steps, StepStatus::Ok, Some(state_text));
-        notes.push(ui_i18n::action_install_verification());
-        ActionReport {
-            action: title,
-            outcome: ActionOutcome::Success,
-            summary: ui_i18n::t(UiMsg::ActionInstallSuccess).to_string(),
-            steps,
-            details,
-            notes,
-        }
-    } else {
-        let state_text = match &poll.state {
-            Ok(state) => state.label(),
-            Err(e) => e.clone(),
-        };
-        mark_last(&mut steps, StepStatus::Failed, Some(state_text.clone()));
-        fail(
-            steps,
-            notes,
-            details,
-            anyhow::anyhow!(ui_i18n::action_scm_summary(&state_text)),
-        )
+    ) {
+        return fail(steps, notes, details, e);
+    }
+    details.push((
+        ui_i18n::t(UiMsg::ActionDetailInstallPath).to_string(),
+        dest_exe.display().to_string(),
+    ));
+    notes.push(ui_i18n::action_install_verification());
+    ActionReport {
+        action: title,
+        outcome: ActionOutcome::Success,
+        summary: ui_i18n::t(UiMsg::ActionInstallSuccess).to_string(),
+        steps,
+        details,
+        notes,
     }
 }
 
-fn mark_last(
-    steps: &mut [bosphorus_ui::components::Step],
-    status: bosphorus_ui::components::StepStatus,
-    detail: Option<String>,
-) {
+fn apply_default_failure_actions(svc: &windows_service::service::Service) {
+    // Plain AutoStart, not delayed: Windows holds a delayed-auto-start service
+    // back ~1-2 minutes after boot to avoid competing with more critical
+    // services, but a DPI bypass should be intercepting before the user's other
+    // apps start making blocked connections, not after.
+    let _ = svc.update_failure_actions(ServiceFailureActions {
+        reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(86_400)),
+        reboot_msg: None,
+        command: None,
+        actions: Some(vec![
+            ServiceAction {
+                action_type: ServiceActionType::Restart,
+                delay: Duration::from_secs(5),
+            },
+            ServiceAction {
+                action_type: ServiceActionType::Restart,
+                delay: Duration::from_secs(30),
+            },
+            ServiceAction {
+                action_type: ServiceActionType::None,
+                delay: Duration::ZERO,
+            },
+        ]),
+    });
+    let _ = svc.set_failure_actions_on_non_crash_failures(true);
+}
+
+fn mark_last(steps: &mut [Step], status: StepStatus, detail: Option<String>) {
     if let Some(step) = steps.last_mut() {
         step.status = status;
         step.detail = detail;
     }
+}
+
+fn wait_for_state(
+    steps: &mut Vec<Step>,
+    target: super::authority::ScmTarget,
+    timeout: Duration,
+) -> anyhow::Result<()> {
+    steps.push(Step::new(
+        ui_i18n::t(UiMsg::ActionStepWaitState),
+        StepStatus::Running,
+    ));
+    let poll = super::authority::poll_scm_state(target, timeout);
+    let state_text = match &poll.state {
+        Ok(state) => state.label(),
+        Err(e) => e.clone(),
+    };
+    if poll.matched {
+        mark_last(steps, StepStatus::Ok, Some(state_text));
+        Ok(())
+    } else {
+        mark_last(steps, StepStatus::Failed, Some(state_text.clone()));
+        Err(anyhow::anyhow!(ui_i18n::action_scm_summary(&state_text)))
+    }
+}
+
+fn inspect_existing_service() -> anyhow::Result<Option<ExistingService>> {
+    let mgr = ServiceManager::local_computer(None::<&OsStr>, ServiceManagerAccess::CONNECT)
+        .map_err(super::map_scm_err)?;
+    match mgr.open_service(
+        super::SERVICE_NAME,
+        ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS,
+    ) {
+        Ok(svc) => {
+            let config = svc.query_config().map_err(super::map_scm_err)?;
+            let (old_path, old_args) = super::authority::split_service_command_line(
+                &config.executable_path.to_string_lossy(),
+            );
+            let was_running = svc
+                .query_status()
+                .map(|s| s.current_state != ServiceState::Stopped)
+                .unwrap_or(true);
+            Ok(Some(ExistingService {
+                config,
+                old_path,
+                old_args,
+                was_running,
+            }))
+        }
+        Err(e) if super::authority::is_service_missing_error(&e) => Ok(None),
+        Err(e) => Err(super::map_scm_err(e)),
+    }
+}
+
+fn open_existing_for_update() -> anyhow::Result<windows_service::service::Service> {
+    let mgr = ServiceManager::local_computer(None::<&OsStr>, ServiceManagerAccess::CONNECT)
+        .map_err(super::map_scm_err)?;
+    mgr.open_service(
+        super::SERVICE_NAME,
+        ServiceAccess::CHANGE_CONFIG
+            | ServiceAccess::START
+            | ServiceAccess::STOP
+            | ServiceAccess::QUERY_STATUS
+            | ServiceAccess::QUERY_CONFIG,
+    )
+    .map_err(super::map_scm_err)
+}
+
+fn service_info_from_existing(
+    config: &ServiceConfig,
+    executable_path: PathBuf,
+    launch_arguments: Vec<OsString>,
+) -> ServiceInfo {
+    ServiceInfo {
+        name: OsString::from(super::SERVICE_NAME),
+        display_name: config.display_name.clone(),
+        service_type: config.service_type,
+        start_type: config.start_type,
+        error_control: config.error_control,
+        executable_path,
+        launch_arguments,
+        dependencies: config.dependencies.clone(),
+        account_name: config.account_name.clone(),
+        account_password: None,
+    }
+}
+
+fn rollback_existing(svc: &windows_service::service::Service, existing: &ExistingService) {
+    let old_info = service_info_from_existing(
+        &existing.config,
+        existing.old_path.clone(),
+        existing.old_args.clone(),
+    );
+    let _ = svc.stop();
+    let _ = super::authority::poll_scm_state(
+        super::authority::ScmTarget::Stopped,
+        Duration::from_secs(5),
+    );
+    let _ = svc.change_config(&old_info);
+    if existing.was_running {
+        let _ = svc.start::<&OsStr>(&[]);
+    }
+}
+
+fn resolve_install_dir(opts: &Opts) -> anyhow::Result<PathBuf> {
+    if let Some(dir) = &opts.install_dir {
+        if dir.as_os_str().to_string_lossy().trim().is_empty() {
+            anyhow::bail!("--install-dir cannot be empty");
+        }
+        if !is_absolute_local_service_path(dir) {
+            anyhow::bail!(
+                "refusing to use a non-absolute or non-local --install-dir: {}",
+                dir.display()
+            );
+        }
+        let root = super::install_path::program_files_root()?;
+        if !super::authority::is_protected_install_path_with_roots(dir, &[root]) {
+            anyhow::bail!(
+                "{}",
+                ui_i18n::install_path_not_protected_error(&dir.display().to_string())
+            );
+        }
+        return Ok(dir.clone());
+    }
+    super::install_path::default_install_dir()
+}
+
+fn prepare_service_data_dirs(opts: &Opts) -> anyhow::Result<()> {
+    let data_dir = super::data_dir();
+    let profile_dir = opts.profile_dir.clone().unwrap_or_else(super::profiles_dir);
+    std::fs::create_dir_all(&data_dir)?;
+    std::fs::create_dir_all(&profile_dir)?;
+    std::fs::create_dir_all(super::logs_dir())?;
+    // G14/B5: when using the default %ProgramData% tree, restrict ACLs so local
+    // non-admin users cannot read/tamper with sensitive profile/log data.
+    // Custom --profile-dir paths are left as-is to avoid damaging caller-chosen ACLs.
+    super::security::try_harden_default_service_dir(&super::data_dir())?;
+    super::security::try_harden_default_service_dir(&super::profiles_dir())?;
+    super::security::try_harden_default_service_dir(&super::logs_dir())?;
+    super::security::try_harden_default_service_dir(&profile_dir)?;
+    Ok(())
+}
+
+fn prepare_and_copy_files(
+    opts: &Opts,
+    current: &Path,
+    src_dir: &Path,
+    dest_dir: &Path,
+) -> anyhow::Result<PathBuf> {
+    prepare_service_data_dirs(opts)?;
+    super::install_path::prepare_protected_dir(dest_dir)?;
+    let dest_exe = dest_dir.join("bosphorus.exe");
+    super::install_path::copy_protected_file(current, &dest_exe)?;
+    for file_name in WINDIVERT_COLLATERAL_NAMES {
+        super::install_path::copy_protected_file(
+            &src_dir.join(file_name),
+            &dest_dir.join(file_name),
+        )?;
+    }
+    super::install_path::verify_protected_acl(dest_dir)?;
+    preflight_windivert(dest_dir, opts.force)?;
+    Ok(dest_exe)
 }
 
 /// The `service run` argv the SCM launches the service with. Kept separate
@@ -312,80 +598,18 @@ fn value_after<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-/// Absolute path to register as the service binary. `--install-dir` copies the
-/// exe + the two WinDivert files there and points at the copy.
-///
-/// Allows installation from any local directory (including Desktop, Downloads,
-/// custom folders, or Program Files) so users are never blocked from installing
-/// the service where they extracted the executable.
-fn resolve_exe(opts: &Opts) -> anyhow::Result<PathBuf> {
-    let current = std::env::current_exe()?;
-    let Some(dst_dir) = &opts.install_dir else {
-        warn_if_transient(&current);
-        let install_dir = current
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."));
-        ensure_windivert_collateral_present(install_dir)?;
-        return Ok(current);
-    };
-
-    if dst_dir.as_os_str().to_string_lossy().trim().is_empty() {
-        anyhow::bail!("--install-dir cannot be empty");
-    }
-    std::fs::create_dir_all(dst_dir)?;
-    let src_dir = current
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    ensure_windivert_collateral_present(src_dir)?;
-    let exe_dst = dst_dir.join("bosphorus.exe");
-    std::fs::copy(&current, &exe_dst)?;
-    for file_name in WINDIVERT_COLLATERAL_NAMES {
-        let src = src_dir.join(file_name);
-        let dst = dst_dir.join(file_name);
-        std::fs::copy(&src, &dst).map_err(|e| {
-            anyhow::anyhow!(
-                "failed to copy WinDivert file {} to {}: {e}",
-                src.display(),
-                dst.display()
-            )
-        })?;
-    }
-    Ok(exe_dst)
-}
-
-fn warn_if_transient(p: &std::path::Path) {
-    let s = p.to_string_lossy().to_ascii_lowercase();
-    if ["\\temp\\", "\\tmp\\", "\\appdata\\local\\temp"]
-        .iter()
-        .any(|m| s.contains(m))
-    {
-        eprintln!(
-            "warning: the exe lives at a temporary path:\n  {}\n\
-             move it somewhere permanent or use --install-dir, otherwise the service \
-             and WinDivert driver will stop working if the temp folder is cleaned.",
-            p.display()
-        );
-    }
-}
-
 const WINDIVERT_COLLATERAL_NAMES: &[&str] = &["WinDivert.dll", "WinDivert64.sys"];
 
 fn ensure_windivert_collateral_present(dir: &std::path::Path) -> anyhow::Result<()> {
     for file_name in WINDIVERT_COLLATERAL_NAMES {
         let path = dir.join(file_name);
-        let md = std::fs::metadata(&path).map_err(|e| {
+        super::install_path::ensure_regular_file(&path).map_err(|e| {
             anyhow::anyhow!(
-                "required WinDivert file {} is missing or inaccessible: {e}\n\
+                "required WinDivert file {} is missing, invalid, or a reparse point: {e}\n\
                  keep WinDivert.dll and WinDivert64.sys in the same folder as bosphorus.exe",
                 path.display()
             )
         })?;
-        if !md.is_file() || md.len() == 0 {
-            anyhow::bail!(
-                "WinDivert file {} is not a valid non-empty file",
-                path.display()
-            );
-        }
     }
     Ok(())
 }
@@ -579,6 +803,63 @@ mod tests {
     fn lang_code_maps_both_languages() {
         assert_eq!(lang_code(Lang::En), "en");
         assert_eq!(lang_code(Lang::Tr), "tr");
+    }
+
+    #[test]
+    fn existing_service_info_preserves_arguments_and_updates_only_binary_path() {
+        let config = ServiceConfig {
+            service_type: ServiceType::OWN_PROCESS,
+            start_type: ServiceStartType::AutoStart,
+            error_control: ServiceErrorControl::Normal,
+            executable_path: PathBuf::from(r"C:\dist\bosphorus.exe service run --lang tr"),
+            load_order_group: None,
+            tag_id: 0,
+            dependencies: vec![],
+            account_name: Some(OsString::from("LocalSystem")),
+            display_name: OsString::from(crate::service::SERVICE_DISPLAY),
+        };
+        let args = vec![
+            OsString::from("service"),
+            OsString::from("run"),
+            OsString::from("--lang"),
+            OsString::from("tr"),
+        ];
+        let info = service_info_from_existing(
+            &config,
+            PathBuf::from(r"C:\Program Files\Bosphorus\bosphorus.exe"),
+            args.clone(),
+        );
+        assert_eq!(
+            info.executable_path,
+            PathBuf::from(r"C:\Program Files\Bosphorus\bosphorus.exe")
+        );
+        assert_eq!(info.launch_arguments, args);
+        assert_eq!(info.start_type, ServiceStartType::AutoStart);
+        assert_eq!(info.account_name, Some(OsString::from("LocalSystem")));
+    }
+
+    #[test]
+    fn install_dir_outside_program_files_is_rejected() {
+        let mut o = opts(Lang::En, false, None);
+        o.install_dir = Some(test_temp_dir("unprotected-install-dir"));
+        let err = resolve_install_dir(&o).unwrap_err().to_string();
+        assert!(
+            err.contains("Program Files") || err.contains("protected"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn default_install_dir_is_program_files_bosphorus() {
+        let dir = super::super::install_path::default_install_dir().unwrap_or_else(|e| {
+            panic!("default install dir resolution failed: {e}");
+        });
+        let text = dir.to_string_lossy().to_ascii_lowercase();
+        assert!(text.ends_with(r"\bosphorus"), "{text}");
+        assert!(
+            text.contains("program files") || text.starts_with("c:\\program"),
+            "{text}"
+        );
     }
 
     #[test]

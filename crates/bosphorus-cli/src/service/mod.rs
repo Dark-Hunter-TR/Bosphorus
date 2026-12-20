@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub(crate) mod actions;
 pub(crate) mod authority;
 pub(crate) mod install;
+pub(crate) mod install_path;
 mod runner;
 pub(crate) mod security;
 pub(crate) mod status;

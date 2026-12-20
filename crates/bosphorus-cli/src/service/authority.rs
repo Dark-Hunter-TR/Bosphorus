@@ -4,12 +4,16 @@
 //! with a timeout to cover pending start/stop states. Service IPC is
 //! best-effort because the service pipe DACL is SYSTEM/Administrators only.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bosphorus_ui::i18n::{self, Msg};
 use bosphorus_ui::ipc::{self, IpcError};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::HLOCAL;
+use windows::Win32::System::Memory::LocalFree;
+use windows::Win32::UI::Shell::CommandLineToArgvW;
 use windows_service::service::{ServiceAccess, ServiceState};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::Error as WindowsServiceError;
@@ -108,6 +112,26 @@ pub fn poll_scm_state(target: ScmTarget, timeout: Duration) -> ScmPoll {
     }
 }
 
+fn argv_wide(cmdline: &str) -> Option<Vec<String>> {
+    let wide: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut argc = 0i32;
+    let argv = unsafe { CommandLineToArgvW(PCWSTR(wide.as_ptr()), &mut argc) };
+    if argv.is_null() || argc <= 0 {
+        return None;
+    }
+    let mut args = Vec::with_capacity(argc as usize);
+    for index in 0..argc as usize {
+        let ptr = unsafe { *argv.add(index) };
+        if let Ok(s) = unsafe { ptr.to_string() } {
+            args.push(s);
+        }
+    }
+    unsafe {
+        let _ = LocalFree(HLOCAL(argv as isize));
+    }
+    Some(args)
+}
+
 /// Parse the executable path out of `lpBinaryPathName` (quoted path, or
 /// unquoted path with `.exe` and arguments).
 pub fn parse_service_executable(raw: &str) -> PathBuf {
@@ -124,6 +148,45 @@ pub fn parse_service_executable(raw: &str) -> PathBuf {
     }
     let end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
     PathBuf::from(&trimmed[..end])
+}
+
+/// Split `lpBinaryPathName` into executable path and preserved launch
+/// arguments.
+pub fn split_service_command_line(raw: &str) -> (PathBuf, Vec<OsString>) {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('"') {
+        if let Some(args) = argv_wide(trimmed) {
+            if !args.is_empty() {
+                return (
+                    PathBuf::from(&args[0]),
+                    args[1..].iter().map(OsString::from).collect(),
+                );
+            }
+        }
+    }
+    let exe = parse_service_executable(raw);
+    let exe_text = exe.to_string_lossy().to_string();
+    if exe_text.contains(char::is_whitespace) {
+        if let Some(rest) = trimmed.strip_prefix(&exe_text) {
+            let rest = rest.trim_start();
+            if rest.is_empty() {
+                return (exe, Vec::new());
+            }
+            if let Some(mut args) = argv_wide(&format!("dummy.exe {rest}")) {
+                args.remove(0);
+                return (exe, args.into_iter().map(OsString::from).collect());
+            }
+        }
+    }
+    if let Some(args) = argv_wide(trimmed) {
+        if !args.is_empty() {
+            return (
+                PathBuf::from(&args[0]),
+                args[1..].iter().map(OsString::from).collect(),
+            );
+        }
+    }
+    (exe, Vec::new())
 }
 
 pub fn query_service_executable() -> anyhow::Result<PathBuf> {
@@ -249,6 +312,43 @@ mod tests {
         assert_eq!(
             parse_service_executable(r"C:\Tools\bosphorus.exe"),
             PathBuf::from(r"C:\Tools\bosphorus.exe")
+        );
+    }
+
+    #[test]
+    fn split_command_line_preserves_existing_service_arguments() {
+        let (path, args) = split_service_command_line(
+            r"C:\dist\bosphorus.exe service run --lang tr --quic blocked --isp-lookup off",
+        );
+        assert_eq!(path, PathBuf::from(r"C:\dist\bosphorus.exe"));
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("service"),
+                OsString::from("run"),
+                OsString::from("--lang"),
+                OsString::from("tr"),
+                OsString::from("--quic"),
+                OsString::from("blocked"),
+                OsString::from("--isp-lookup"),
+                OsString::from("off"),
+            ]
+        );
+        let (path, args) = split_service_command_line(
+            r#""C:\Program Files\Bosphorus\bosphorus.exe" service run --profile-dir "C:\ProgramData\Bosphorus Data""#,
+        );
+        assert_eq!(
+            path,
+            PathBuf::from(r"C:\Program Files\Bosphorus\bosphorus.exe")
+        );
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("service"),
+                OsString::from("run"),
+                OsString::from("--profile-dir"),
+                OsString::from(r"C:\ProgramData\Bosphorus Data"),
+            ]
         );
     }
 

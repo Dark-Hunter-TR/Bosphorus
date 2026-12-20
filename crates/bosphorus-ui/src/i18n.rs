@@ -263,6 +263,9 @@ pub enum Msg {
     ActionStepVerifyScm,
     ActionStepVerifyIpc,
     ActionStepHelper,
+    ActionStepMigrateService,
+    ActionDetailInstallPath,
+    ActionNoteMigrated,
     ActionDetailScmState,
     ActionDetailIpcCheck,
     ActionDetailHelperPid,
@@ -653,6 +656,12 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, ActionStepVerifyIpc) => "Hizmet IPC'sini denetle",
         (En, ActionStepHelper) => "Run elevated helper",
         (Tr, ActionStepHelper) => "Yönetici yardımcısını çalıştır",
+        (En, ActionStepMigrateService) => "Migrate service to protected install location",
+        (Tr, ActionStepMigrateService) => "Hizmeti korumalı kurulum konumuna taşı",
+        (En, ActionDetailInstallPath) => "Install path",
+        (Tr, ActionDetailInstallPath) => "Kurulum yolu",
+        (En, ActionNoteMigrated) => "Existing service migrated to the protected install path.",
+        (Tr, ActionNoteMigrated) => "Mevcut hizmet korumalı kurulum yoluna taşındı.",
         (En, ActionDetailScmState) => "SCM state",
         (Tr, ActionDetailScmState) => "SCM durumu",
         (En, ActionDetailIpcCheck) => "IPC check",
@@ -1347,11 +1356,45 @@ pub fn action_protected_path_error(path: &str) -> String {
     let path = sanitize_line(path);
     match get() {
         Lang::En => format!(
-            "Refusing to launch the elevated helper from a user-writable path: {path}. Reinstall the service under Program Files first."
+            "Refusing to launch the elevated helper from a user-writable path: {path}. Run an elevated `service install` to install the service under Program Files."
         ),
         Lang::Tr => format!(
-            "Yönetici yardımcısı kullanıcı tarafından yazılabilir bir yoldan başlatılamaz: {path}. Önce hizmeti Program Files altına yeniden kurun."
+            "Yönetici yardımcısı kullanıcı tarafından yazılabilir bir yoldan başlatılamaz: {path}. Hizmeti Program Files altına kurmak için yönetici olarak `service install` çalıştırın."
         ),
+    }
+}
+
+pub fn install_path_acl_error(path: &str) -> String {
+    let path = sanitize_line(path);
+    match get() {
+        Lang::En => format!("Refusing to use install path with unprotected ACL: {path}"),
+        Lang::Tr => format!("Korumasız ACL'ye sahip kurulum yolu reddedildi: {path}"),
+    }
+}
+
+pub fn install_path_reparse_error(path: &str) -> String {
+    let path = sanitize_line(path);
+    match get() {
+        Lang::En => format!("Refusing reparse point or link in install path: {path}"),
+        Lang::Tr => {
+            format!("Kurulum yolunda yeniden ayrıştırma noktası veya bağlantı reddedildi: {path}")
+        }
+    }
+}
+
+pub fn install_path_program_files_error(detail: &str) -> String {
+    let detail = sanitize_line(detail);
+    match get() {
+        Lang::En => format!("Could not resolve the protected Program Files directory: {detail}"),
+        Lang::Tr => format!("Korumalı Program Files dizini çözülemedi: {detail}"),
+    }
+}
+
+pub fn install_path_not_protected_error(path: &str) -> String {
+    let path = sanitize_line(path);
+    match get() {
+        Lang::En => format!("Install directory must be under Program Files: {path}"),
+        Lang::Tr => format!("Kurulum dizini Program Files altında olmalı: {path}"),
     }
 }
 
@@ -1619,6 +1662,9 @@ mod tests {
             Msg::ActionStepVerifyScm,
             Msg::ActionStepVerifyIpc,
             Msg::ActionStepHelper,
+            Msg::ActionStepMigrateService,
+            Msg::ActionDetailInstallPath,
+            Msg::ActionNoteMigrated,
             Msg::ActionDetailScmState,
             Msg::ActionDetailIpcCheck,
             Msg::ActionDetailHelperPid,
