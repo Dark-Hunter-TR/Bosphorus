@@ -18,6 +18,13 @@ use crate::i18n::{self, Msg};
 use crate::theme::DARK;
 use crate::util::sanitize_line;
 
+const MIN_WIDTH: u16 = 60;
+const MIN_HEIGHT: u16 = 12;
+const LOGS_MIN_WIDTH: u16 = 76;
+const LOGS_MIN_HEIGHT: u16 = 20;
+const FULL_ROWS_MIN_WIDTH: u16 = 72;
+const FULL_ROWS_MIN_HEIGHT: u16 = 14;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServiceState {
     Running,
@@ -155,6 +162,18 @@ impl ServiceStatusScreen {
     /// Localized `(label, value)` rows for the service panel. Exposed so tests
     /// and future non-rich surfaces see the exact same wording.
     pub fn rows(&self) -> Vec<(String, String)> {
+        self.rows_with(false)
+    }
+
+    fn rows_with(&self, compact: bool) -> Vec<(String, String)> {
+        let label = |full: Msg, short: Msg| {
+            if compact {
+                i18n::t(short)
+            } else {
+                i18n::t(full)
+            }
+            .to_string()
+        };
         vec![
             (
                 i18n::t(Msg::ServiceRowState).to_string(),
@@ -162,27 +181,36 @@ impl ServiceStatusScreen {
             ),
             (
                 i18n::t(Msg::ServiceRowVersion).to_string(),
-                self.version_text(),
+                self.version_text(compact),
             ),
             (
-                i18n::t(Msg::ServiceRowUptime).to_string(),
+                label(Msg::ServiceRowUptime, Msg::ServiceRowUptimeShort),
                 self.uptime_text(),
             ),
             (
-                i18n::t(Msg::ServiceRowCapture).to_string(),
+                label(Msg::ServiceRowCapture, Msg::ServiceRowCaptureShort),
                 self.capture_text(),
             ),
-            (i18n::t(Msg::ServiceRowIpc).to_string(), self.ipc_text()),
-            (i18n::t(Msg::ServiceRowIsp).to_string(), self.isp_text()),
             (
-                i18n::t(Msg::ServiceRowLastWrite).to_string(),
+                i18n::t(Msg::ServiceRowIpc).to_string(),
+                self.ipc_text(compact),
+            ),
+            (
+                label(Msg::ServiceRowIsp, Msg::ServiceRowIspShort),
+                self.isp_text(),
+            ),
+            (
+                label(Msg::ServiceRowLastWrite, Msg::ServiceRowLastWriteShort),
                 self.last_write_text(),
             ),
             (
                 i18n::t(Msg::ServiceRowUpdate).to_string(),
                 self.update_text(),
             ),
-            (i18n::t(Msg::ServiceRowLog).to_string(), self.log_summary()),
+            (
+                label(Msg::ServiceRowLog, Msg::ServiceRowLogShort),
+                self.log_summary(),
+            ),
         ]
     }
 
@@ -191,7 +219,7 @@ impl ServiceStatusScreen {
             return;
         }
         frame.render_widget(Block::default().style(DARK.root_style()), area);
-        if area.width < 80 || area.height < 26 {
+        if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
             let msg = Text::from(vec![
                 Line::from(Span::styled(
                     "BOSPHORUS",
@@ -214,17 +242,17 @@ impl ServiceStatusScreen {
             return;
         }
 
-        let rows = self.rows();
-        let panel_h = rows.len() as u16 + 4;
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(2),
-                Constraint::Length(panel_h),
-                Constraint::Min(5),
-                Constraint::Length(1),
-            ])
-            .split(area);
+        let show_logs = area.width >= LOGS_MIN_WIDTH && area.height >= LOGS_MIN_HEIGHT;
+        let compact = area.width < FULL_ROWS_MIN_WIDTH || area.height < FULL_ROWS_MIN_HEIGHT;
+        let mut rows = self.rows_with(compact);
+        let body_h = area.height.saturating_sub(3);
+        let panel_h = if show_logs {
+            (rows.len() as u16 + 2).min(body_h.saturating_sub(5)).max(3)
+        } else {
+            body_h
+        };
+        rows.truncate(panel_h.saturating_sub(2) as usize);
+        let rows = fit_rows_to_width(rows, area.width);
 
         let state_label = self.service.label();
         let badge = Badge::new(i18n::uppercase(&state_label), self.service.tone());
@@ -233,30 +261,57 @@ impl ServiceStatusScreen {
             subtitle: i18n::service_status_subtitle(version),
             badge: Some(badge),
         };
-        header.render(frame, chunks[0], &DARK);
-
         let panel = KeyValuePanel {
             title: i18n::t(Msg::ServicePanelTitle).to_string(),
             rows,
         };
-        panel.render(frame, chunks[1], &DARK, ascii);
-
-        self.render_logs(frame, chunks[2], ascii);
-
-        Footer::new([
+        let footer = Footer::new([
             ("q / Esc", i18n::t(Msg::ServiceFooterQuit)),
             ("r", i18n::t(Msg::ServiceFooterRefresh)),
-        ])
-        .render(frame, chunks[3], &DARK);
+        ]);
+
+        if show_logs {
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(2),
+                    Constraint::Length(panel_h),
+                    Constraint::Min(5),
+                    Constraint::Length(1),
+                ])
+                .split(area);
+            header.render(frame, chunks[0], &DARK);
+            panel.render(frame, chunks[1], &DARK, ascii);
+            self.render_logs(frame, chunks[2], ascii);
+            footer.render(frame, chunks[3], &DARK);
+        } else {
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(2),
+                    Constraint::Min(0),
+                    Constraint::Length(1),
+                ])
+                .split(area);
+            header.render(frame, chunks[0], &DARK);
+            panel.render(frame, chunks[1], &DARK, ascii);
+            footer.render(frame, chunks[2], &DARK);
+        }
     }
 
-    fn version_text(&self) -> String {
+    fn version_text(&self, compact: bool) -> String {
         match &self.ipc {
             IpcState::Connected {
                 app_version,
                 core_version,
                 ..
-            } => i18n::service_version_value(app_version, core_version),
+            } => {
+                if compact {
+                    i18n::service_version_value_compact(app_version, core_version)
+                } else {
+                    i18n::service_version_value(app_version, core_version)
+                }
+            }
             IpcState::PermissionRequired => i18n::t(Msg::ServiceNeedsAdmin).to_string(),
             IpcState::NotInstalled => i18n::t(Msg::ServiceNotInstalledReason).to_string(),
             IpcState::NotRunning => i18n::t(Msg::ServiceNotRunningReason).to_string(),
@@ -296,9 +351,15 @@ impl ServiceStatusScreen {
         }
     }
 
-    fn ipc_text(&self) -> String {
+    fn ipc_text(&self, compact: bool) -> String {
         match &self.ipc {
-            IpcState::Connected { .. } => i18n::t(Msg::ServiceIpcConnected).to_string(),
+            IpcState::Connected { .. } => {
+                if compact {
+                    i18n::t(Msg::ServiceIpcConnectedShort).to_string()
+                } else {
+                    i18n::t(Msg::ServiceIpcConnected).to_string()
+                }
+            }
             IpcState::PermissionRequired => i18n::t(Msg::ServiceNeedsAdmin).to_string(),
             IpcState::NotInstalled | IpcState::NotRunning | IpcState::NotReachable => {
                 i18n::t(Msg::ServiceIpcNotReachable).to_string()
@@ -406,6 +467,41 @@ impl ServiceStatusScreen {
     }
 }
 
+fn truncate_chars(s: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    if max <= 1 {
+        return s.chars().take(1).collect();
+    }
+    let mut out: String = s.chars().take(max - 1).collect();
+    out.push('~');
+    out
+}
+
+/// Keep panel values on one line so a long value cannot push key rows out of
+/// a short terminal.
+fn fit_rows_to_width(mut rows: Vec<(String, String)>, area_width: u16) -> Vec<(String, String)> {
+    let label_w = rows
+        .iter()
+        .map(|(label, _)| label.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(12)
+        + 2;
+    let value_w = (area_width as usize)
+        .saturating_sub(2)
+        .saturating_sub(label_w)
+        .max(1);
+    for (_, value) in &mut rows {
+        *value = truncate_chars(value, value_w);
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,8 +510,13 @@ mod tests {
     use ratatui::Terminal;
     use std::collections::HashMap;
 
-    fn render_to_text(screen: &ServiceStatusScreen, ascii: bool) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+    fn render_to_text_at(
+        screen: &ServiceStatusScreen,
+        ascii: bool,
+        width: u16,
+        height: u16,
+    ) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|f| {
                 let area = f.area();
@@ -433,6 +534,10 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    fn render_to_text(screen: &ServiceStatusScreen, ascii: bool) -> String {
+        render_to_text_at(screen, ascii, 110, 30)
     }
 
     fn row_map(rows: &[(String, String)]) -> HashMap<String, String> {
@@ -751,6 +856,87 @@ mod tests {
             out
         });
         assert!(small.contains("Terminal çok küçük."), "{small}");
-        assert!(small.contains("80x26"), "{small}");
+        assert!(small.contains("60x12"), "{small}");
+    }
+
+    #[test]
+    fn degrades_gracefully_across_terminal_sizes() {
+        let screen = reachable_fixture();
+        let at = |w, h| with_test_lang(Lang::En, || render_to_text_at(&screen, false, w, h));
+
+        let at_80x25 = at(80, 25);
+        assert!(at_80x25.contains("line two"), "{at_80x25}");
+        assert!(at_80x25.contains("Last learning write"), "{at_80x25}");
+        assert!(at_80x25.contains("Update"), "{at_80x25}");
+        assert!(!at_80x25.contains("Terminal too small."), "{at_80x25}");
+
+        let at_80x24 = at(80, 24);
+        assert!(at_80x24.contains("line two"), "{at_80x24}");
+        assert!(at_80x24.contains("Last learning write"), "{at_80x24}");
+        assert!(at_80x24.contains("Update"), "{at_80x24}");
+        assert!(!at_80x24.contains("Terminal too small."), "{at_80x24}");
+
+        let tr_80x24 = with_test_lang(Lang::Tr, || render_to_text_at(&screen, false, 80, 24));
+        assert!(tr_80x24.contains("Hizmet günlüğü"), "{tr_80x24}");
+        assert!(tr_80x24.contains("line two"), "{tr_80x24}");
+        assert!(tr_80x24.contains("Çalışıyor"), "{tr_80x24}");
+        assert!(tr_80x24.contains("Son profil kaydı"), "{tr_80x24}");
+        assert!(!tr_80x24.contains("Servis"), "{tr_80x24}");
+
+        let at_80x19 = at(80, 19);
+        assert!(!at_80x19.contains("line two"), "{at_80x19}");
+        assert!(!at_80x19.contains("Service logs -"), "{at_80x19}");
+        assert!(at_80x19.contains("Last learning write"), "{at_80x19}");
+        assert!(at_80x19.contains("Update"), "{at_80x19}");
+        assert!(!at_80x19.contains("Terminal too small."), "{at_80x19}");
+
+        let at_80x14 = at(80, 14);
+        assert!(at_80x14.contains("Last learning write"), "{at_80x14}");
+        assert!(at_80x14.contains("Service log"), "{at_80x14}");
+        assert!(!at_80x14.contains("line two"), "{at_80x14}");
+
+        let at_80x13 = at(80, 13);
+        assert!(at_80x13.contains("State"), "{at_80x13}");
+        assert!(at_80x13.contains("Version"), "{at_80x13}");
+        assert!(at_80x13.contains("Capture"), "{at_80x13}");
+        assert!(at_80x13.contains("IPC"), "{at_80x13}");
+        assert!(at_80x13.contains("v1.2.3/1.2.1"), "{at_80x13}");
+        assert!(!at_80x13.contains("Capture backend"), "{at_80x13}");
+        assert!(!at_80x13.contains("line two"), "{at_80x13}");
+
+        let at_60x12 = at(60, 12);
+        assert!(at_60x12.contains("State"), "{at_60x12}");
+        assert!(at_60x12.contains("Version"), "{at_60x12}");
+        assert!(at_60x12.contains("Capture"), "{at_60x12}");
+        assert!(at_60x12.contains("IPC"), "{at_60x12}");
+        assert!(at_60x12.contains("v1.2.3/1.2.1"), "{at_60x12}");
+        assert!(at_60x12.contains("Last write"), "{at_60x12}");
+        assert!(!at_60x12.contains("line two"), "{at_60x12}");
+        assert!(!at_60x12.contains("Terminal too small."), "{at_60x12}");
+
+        let permission = permission_fixture();
+        let permission_60x12 =
+            with_test_lang(Lang::En, || render_to_text_at(&permission, true, 60, 12));
+        assert!(
+            permission_60x12.contains("administrator permission required"),
+            "{permission_60x12}"
+        );
+        assert!(
+            !permission_60x12.contains("Terminal too small."),
+            "{permission_60x12}"
+        );
+        let permission_80x24 =
+            with_test_lang(Lang::En, || render_to_text_at(&permission, true, 80, 24));
+        assert!(
+            permission_80x24.contains("[WARN] Service logs: administrator permission required"),
+            "{permission_80x24}"
+        );
+
+        let too_narrow = at(59, 12);
+        assert!(too_narrow.contains("Terminal too small."), "{too_narrow}");
+        assert!(too_narrow.contains("60x12"), "{too_narrow}");
+        let too_short = at(60, 11);
+        assert!(too_short.contains("Terminal too small."), "{too_short}");
+        assert!(too_short.contains("60x12"), "{too_short}");
     }
 }

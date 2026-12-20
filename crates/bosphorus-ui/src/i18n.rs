@@ -202,6 +202,12 @@ pub enum Msg {
     ServiceRowLastWrite,
     ServiceRowUpdate,
     ServiceRowLog,
+    ServiceRowUptimeShort,
+    ServiceRowCaptureShort,
+    ServiceRowIspShort,
+    ServiceRowLastWriteShort,
+    ServiceRowLogShort,
+    ServiceIpcConnectedShort,
     ServiceLastWriteNone,
     ServiceNeedsAdmin,
     ServiceNotInstalledReason,
@@ -468,6 +474,18 @@ pub fn text(lang: Lang, msg: Msg) -> &'static str {
         (Tr, ServiceRowUpdate) => "Güncelleme",
         (En, ServiceRowLog) => "Service log",
         (Tr, ServiceRowLog) => "Hizmet günlüğü",
+        (En, ServiceRowUptimeShort) => "Uptime",
+        (Tr, ServiceRowUptimeShort) => "Çalışma",
+        (En, ServiceRowCaptureShort) => "Capture",
+        (Tr, ServiceRowCaptureShort) => "Yakalama",
+        (En, ServiceRowIspShort) => "ISP",
+        (Tr, ServiceRowIspShort) => "İSS",
+        (En, ServiceRowLastWriteShort) => "Last write",
+        (Tr, ServiceRowLastWriteShort) => "Son kayıt",
+        (En, ServiceRowLogShort) => "Log",
+        (Tr, ServiceRowLogShort) => "Günlük",
+        (En, ServiceIpcConnectedShort) => "connected",
+        (Tr, ServiceIpcConnectedShort) => "bağlı",
         (En, ServiceLastWriteNone) => "none yet",
         (Tr, ServiceLastWriteNone) => "henüz yok",
         (En, ServiceNeedsAdmin) => "administrator permission required",
@@ -1072,6 +1090,12 @@ pub fn service_version_value(app_version: &str, core_version: &str) -> String {
     }
 }
 
+pub fn service_version_value_compact(app_version: &str, core_version: &str) -> String {
+    let app = sanitize_line(app_version);
+    let core = sanitize_line(core_version);
+    format!("v{app}/{core}")
+}
+
 pub fn service_uptime(secs: u64) -> String {
     let days = secs / 86_400;
     let hours = (secs % 86_400) / 3_600;
@@ -1106,10 +1130,10 @@ pub fn service_uptime(secs: u64) -> String {
 pub fn service_status_terminal_too_small_detail(width: u16, height: u16) -> String {
     match get() {
         Lang::En => {
-            format!("Current {width}x{height}; minimum 80x26. Resize or press q to quit.")
+            format!("Current {width}x{height}; minimum 60x12. Resize or press q to quit.")
         }
         Lang::Tr => {
-            format!("Geçerli {width}x{height}; en az 80x26 gerekir. Yeniden boyutlandırın veya q ile çıkın.")
+            format!("Geçerli {width}x{height}; en az 60x12 gerekir. Yeniden boyutlandırın veya q ile çıkın.")
         }
     }
 }
@@ -1282,6 +1306,12 @@ mod tests {
             Msg::ServiceRowLastWrite,
             Msg::ServiceRowUpdate,
             Msg::ServiceRowLog,
+            Msg::ServiceRowUptimeShort,
+            Msg::ServiceRowCaptureShort,
+            Msg::ServiceRowIspShort,
+            Msg::ServiceRowLastWriteShort,
+            Msg::ServiceRowLogShort,
+            Msg::ServiceIpcConnectedShort,
             Msg::ServiceLastWriteNone,
             Msg::ServiceNeedsAdmin,
             Msg::ServiceNotInstalledReason,
