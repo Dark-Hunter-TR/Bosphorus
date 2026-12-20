@@ -2189,6 +2189,12 @@ pub fn run_menu(
 mod tests {
     use super::*;
 
+    macro_rules! snapshot {
+        ($($line:expr),* $(,)?) => {
+            vec![$($line.to_string()),*]
+        };
+    }
+
     #[test]
     fn truncation_and_padding_respect_widths() {
         assert_eq!(truncate("abcdef", 4), "abc~");
@@ -2219,7 +2225,7 @@ mod tests {
         });
         assert_eq!(
             en_empty.lines().collect::<Vec<_>>(),
-            vec![
+            snapshot![
                 format!("BOSPHORUS core {}  [connecting]", bosphorus_core::VERSION),
                 sep,
                 "",
@@ -2231,7 +2237,7 @@ mod tests {
         });
         assert_eq!(
             tr_empty.lines().collect::<Vec<_>>(),
-            vec![
+            snapshot![
                 format!("BOSPHORUS çekirdek {}  [bağlanıyor]", bosphorus_core::VERSION),
                 sep,
                 "",
@@ -2251,7 +2257,7 @@ mod tests {
         let en = with_test_lang(Lang::En, || plain_text(&view, &conn, &[], Some(0), false));
         assert_eq!(
             en.lines().collect::<Vec<_>>(),
-            vec![
+            snapshot![
                 format!("BOSPHORUS core {}  [live service]", bosphorus_core::VERSION),
                 sep,
                 "",
@@ -2272,7 +2278,7 @@ mod tests {
         let tr = with_test_lang(Lang::Tr, || plain_text(&view, &conn, &[], Some(0), false));
         assert_eq!(
             tr.lines().collect::<Vec<_>>(),
-            vec![
+            snapshot![
                 format!("BOSPHORUS çekirdek {}  [canlı hizmet]", bosphorus_core::VERSION),
                 sep,
                 "",
@@ -2310,7 +2316,7 @@ mod tests {
         });
         assert_eq!(
             en.lines().collect::<Vec<_>>(),
-            vec![
+            snapshot![
                 format!("BOSPHORUS core {}  [saved profiles]", bosphorus_core::VERSION),
                 sep,
                 "NOTICE: No live engine found. Showing saved profiles from accessible stores.",
@@ -2332,7 +2338,7 @@ mod tests {
         });
         assert_eq!(
             tr.lines().collect::<Vec<_>>(),
-            vec![
+            snapshot![
                 format!("BOSPHORUS çekirdek {}  [kayıtlı profiller]", bosphorus_core::VERSION),
                 sep,
                 "BİLDİRİM: Çalışan motor bulunamadı. Erişilebilir depolardaki kayıtlı profiller gösteriliyor.",
